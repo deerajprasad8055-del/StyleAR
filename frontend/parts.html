@@ -1,0 +1,19 @@
+<!doctype html>
+<meta charset="utf-8">
+<script type="module">
+  import { loadParts } from './src/bodyParts.js';
+  import { loadPose, poseAsset } from './src/poseAssets.js';
+  window.loadParts = loadParts;
+  // Called in a separate, short-lived iframe so single-photo inference
+  // never consumes the camera tracker's temporal state.
+  window.photoPose = async (frame,consume) => {
+    await loadPose();
+    const pose=new window.Pose({locateFile:poseAsset});
+    try {
+      pose.setOptions({modelComplexity:1,enableSegmentation:true,
+        smoothLandmarks:false,smoothSegmentation:false,minDetectionConfidence:.5});
+      pose.onResults(consume);
+      await pose.send({image:frame});
+    } finally { await pose.close(); }
+  };
+</script>

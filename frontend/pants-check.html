@@ -1,0 +1,143 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>StyleAR trouser checks</title>
+<style>
+body{font:16px system-ui;max-width:1120px;margin:2em auto;background:#101929;color:white}
+main{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+img{max-width:100%;max-height:430px}figure{margin:0;background:#253249;padding:8px}
+</style>
+<h1>Trouser coverage checks</h1>
+<p>Choose a product to test with synthetic poses and the local catalog photo. No camera access.</p>
+<input type=file accept="image/*"><button>Run checks</button>
+<label><input type=checkbox id=crops> Test full and tight crops at 4, 32 and 96</label>
+<pre id=result></pre><main></main>
+<script type=module>
+import {liveFit,prepareGarment,createOverlay} from './src/liveFit.js';
+import {trackBottom} from './src/bottomFit.js';
+import {isolateProduct,localImage} from './src/shopImage.js';
+import {analyzePhoto,fitPhoto} from './src/photoFit.js';
+import {INVENTORY_ITEMS} from './src/data/garmentInventory.js';
+const report=document.querySelector('#result'),main=document.querySelector('main');
+const log=line=>report.textContent+=line+'\n';
+function canvas(w,h){
+ const el=document.createElement('canvas');el.width=w;el.height=h;return el;
+}
+function show(name,url){
+ const fig=document.createElement('figure'),caption=document.createElement('figcaption');
+ const img=new Image();img.src=url;caption.textContent=name;
+ fig.append(img,caption);main.append(fig);
+}
+async function run(){
+ const signal=AbortSignal.timeout(120000);
+ const file=document.querySelector('input').files[0];
+ const originalProduct=file && await localImage(file);
+ const prepared=file && await isolateProduct(originalProduct,null,'Bottoms',32,signal);
+ const image=prepared?.image ?? INVENTORY_ITEMS.find(i=>i.type==='jeans').colors[0].image;
+ const item=await prepareGarment(image,'Bottoms',signal,prepared);
+ if(!item.geometry.pantRows)throw Error('Missing two-leg geometry');
+ log('Waist width '+item.geometry.waist_w);
+ if(file && document.querySelector('#crops').checked){
+   const crops=[null,[.125,.06,.75,.865],[.18,.05,.64,.91],[.145,.07,.705,.845]];
+   for(const box of crops)for(const strength of [4,32,96]){
+     const cut=!box && strength===32 ? prepared :
+       await isolateProduct(originalProduct,box,'Bottoms',strength,signal);
+     const decoded=await prepareGarment(cut.image,'Bottoms',signal,cut);
+     const rows=decoded.geometry.pantRows;
+     log([rows?'Pass':'Review','crop',box?.join(',') || 'full',strength,'waist',
+       decoded.geometry.waist_w,'rows',rows?.map(v=>v.toFixed(3))].join(' '));
+   }
+ }
+ const sizes=['XS','S','M','L','XL'];
+ const w=800,h=700,surface=canvas(w,h),source=canvas(w,h),mask=canvas(w,h);
+ const ctx=mask.getContext('2d',{willReadFrequently:true}),renderer=createOverlay(surface);
+ const poses=[
+ ['standing',330,405,326,636,470,405,474,636],
+ ['wide',280,406,190,622,520,406,610,622],
+ ['bent',238,353,320,581,489,425,545,636],
+ ['step',372,409,421,625,453,381,532,556],
+ ['close',359,412,374,630,441,412,426,630],
+ ['shifted',278,391,245,613,410,435,385,651],
+ ['lean',305,405,300,630,470,410,485,635]
+ ];
+ try{
+ for(const [name,...legs] of poses){
+ const points=Array(33).fill(null);
+ const put=(i,x,y)=>points[i]={x:1-x/w,y:y/h,z:0,visibility:1};
+ ctx.fillStyle='black';ctx.fillRect(0,0,w,h);
+ ctx.fillStyle=ctx.strokeStyle='#ffff00';ctx.lineCap='round';ctx.lineJoin='round';
+ ctx.fillRect(282,140,236,92);
+ const probes=[];
+ for(let i=0;i<2;i++){
+ const x=340+120*i,[kx,ky,ax,ay]=legs.slice(4*i,4*i+4);
+ const hipY=188+(name==='lean' ? (i-.5)*36 : 0);
+ put(23+i,x,hipY);put(25+i,kx,ky);put(27+i,ax,ay);
+ for(const [x1,y1,x2,y2,r] of [[x,hipY,kx,ky,55],[kx,ky,ax,ay,44]]){
+ ctx.lineWidth=2*r;ctx.beginPath();ctx.moveTo(w-x1,y1);ctx.lineTo(w-x2,y2);ctx.stroke();
+ for(let k=0;k<=20;k++)for(const offset of [-.9,-.5,0,.5,.9])
+ probes.push([x1+(x2-x1)*k/20+r*offset,y1+(y2-y1)*k/20]);
+ }
+ }
+ const coverage=ctx.getImageData(0,0,w,h);
+ for(const size of sizes){
+ const fit=liveFit(points,w,h,item,size,{coverage,segmented:true});
+ if(!renderer.draw(item,fit,w,h,coverage,source,null))throw Error(renderer.error||'No WebGL');
+ const out=canvas(w,h),c=out.getContext('2d');c.drawImage(surface,0,0);
+ const pixels=c.getImageData(0,0,w,h).data;
+ const opaque=(x,y)=>pixels[4*(Math.round(x)+Math.round(y)*w)+3]>128;
+ const covered=probes.filter(([x,y])=>opaque(x,y)).length;
+ let waist=0;while(waist<h&&!opaque(400,waist))waist++;
+ const ankles=Number(opaque(legs[2],legs[3]))+Number(opaque(legs[6],legs[7]));
+ let holes=0;
+ for(let x=350;x<=450;x++){
+   const top=fit.center[1]+(name==='lean' ? .3*(x-fit.center[0]) : 0);
+   for(let y=Math.ceil(top+3);y<top+65;y++)if(!opaque(x,y))holes++;
+ }
+ const tilted=name!=='lean' || (opaque(350,150) && !opaque(450,150));
+ const passed=!holes && tilted && covered>=.98*probes.length && ankles===2 && waist>135 && waist<185 && !opaque(400,110);
+ log([passed?'Pass':'Review',name,size,covered+'/'+probes.length,'waist',waist,'ankles',ankles,'holes',holes].join(' '));
+ if(size==='M')show(name,out.toDataURL());
+ }
+ }
+ const history={},belt=[];
+ for(let i=0;i<48;i++){
+ const p=Array(33).fill(null);
+ for(let side=0;side<2;side++){
+ const x=.425+.15*side;
+ p[11+side]={x,y:i%2?.10:-.35,visibility:1};
+ p[23+side]={x,y:(188+6*(i%2?1:-1))/h,visibility:1};
+ p[25+side]={x,y:.58,visibility:1};
+ p[27+side]={x,y:.91,visibility:i%7===0&&side===0&&i>0?.1:1};
+ }
+ const fit=liveFit(trackBottom(p,history),w,h,item,'M',history);
+ if(i>9)belt.push(fit.center[1]);
+ }
+ log('Waist range '+(Math.max(...belt)-Math.min(...belt)).toFixed(2)+' px for 12 px input range');
+ }finally{renderer.dispose(true)}
+ const original=new Image();original.src='/catalogs/male_catalog_tryon.jpg';await original.decode();
+ for(const crop of [0,200,365]){
+ const im=canvas(original.width,original.height-crop);
+ im.getContext('2d').drawImage(original,0,-crop);
+ try{
+ const body=await analyzePhoto(im,signal,true);
+ log('crop '+crop+' hips '+body.points[23].y.toFixed(3)+' visibility '+body.points[23].visibility.toFixed(2));
+ for(const size of sizes){
+ const result=await fitPhoto(body,{category:'Bottoms',size,image,prepared},signal);
+ log('crop '+crop+' '+size+' '+result.measurements[0].area);
+ if(size==='M'){
+   show('Top crop '+crop+' px',result.url);
+   const {points,coverage,segmented}=body;
+   const captured=await analyzePhoto(im,signal,true,{points,coverage,segmented});
+   const repeated=await fitPhoto(captured,{category:'Bottoms',size,image,prepared},signal);
+   log('Matched capture '+(repeated.url===result.url?'identical':'differs'));
+ }
+ }
+ }catch(e){log('crop '+crop+' error '+e.message)}
+ }
+}
+const button=document.querySelector('button');
+button.onclick=async()=>{
+ button.disabled=true;report.textContent='';main.replaceChildren();
+ try{await run()}catch(e){log('ERROR '+e.stack)}
+ finally{button.disabled=false;log('Done')}
+};
+</script>

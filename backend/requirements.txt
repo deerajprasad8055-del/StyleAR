@@ -1,0 +1,14 @@
+fastapi
+uvicorn
+pydantic
+pillow
+gradio_client
+python-multipart
+python-dotenv
+requests
+pygltflib
+numpy
+rembg
+onnxruntime
+opencv-python<5
+opencv-contrib-python<5

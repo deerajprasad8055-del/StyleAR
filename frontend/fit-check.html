@@ -1,0 +1,284 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>StyleAR renderer tests</title>
+<style>
+  body {font:16px system-ui; background:#101929; color:#eee; max-width:1040px; margin:3em auto}
+  main {display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:1em}
+  canvas {width:100%;background:#263348;border-radius:10px}
+  figure {margin:0} figcaption {padding:.6em}
+</style>
+<h1>StyleAR renderer tests</h1>
+<p>Test uploaded tops on ten synthetic poses without using the camera. Leave the file empty for the Oxford.</p>
+<form>
+  <input aria-label="Uploaded tops" multiple type="file" accept="image/jpeg,image/png,image/webp,image/avif">
+  <select aria-label="Size"><option>XS</option><option>S</option><option selected>M</option><option>L</option><option>XL</option><option>XS/M/XL</option></select>
+  <button>Run checks</button>
+</form>
+<p id="result">Preparing the Oxford…</p>
+<button id="outfits">Check outfits and dresses</button>
+<p id="outfitReport"></p>
+<label>Uploaded dresses <input id="dressFiles" type="file" multiple accept="image/*"></label>
+<button id="dressTest">Test selected dresses</button>
+<pre id="dressReport"></pre>
+<main></main>
+<script type="module">
+import {prepareGarment,createOverlay,liveFit} from './src/liveFit.js';
+import {newCheck} from './src/motionCheck.js';
+import {INVENTORY_ITEMS} from './src/data/garmentInventory.js';
+import {closeShoulderGaps} from './src/shoulderMask.js';
+import {isolateProduct,localImage} from './src/shopImage.js';
+import {fitOutfitBottom} from './src/outfit.js';
+const result=document.querySelector('#result');
+const w=800,h=600;
+function canvas(){
+  const out=document.createElement('canvas');
+  out.width=w;
+  out.height=h;
+  return out;
+}
+const source=canvas(), mask=canvas(), fingers=canvas();
+const ctx=mask.getContext('2d',{willReadFrequently:true});
+source.getContext('2d').fillStyle='#777';
+source.getContext('2d').fillRect(0,0,w,h);
+const cases=[
+  ['Resting cuffs',285,375,270,500],
+  ['Cropped wrists',130,245,-12,245],
+  ['Sideways',180,245,55,245],
+  ['Shoulder notch',180,245,55,245],
+  ['Bent elbows',180,245,180,97],
+  ['Raised sleeve gap',200,210,200,70],
+  ['Long hem',180,245,55,245],
+  ['Raised cuff',200,210,200,70],
+  ['Overhead',287,140,298,20],
+  ['Crossed wrists',281,360,445,324],
+];
+async function run(file,sizes){
+  const shirt=INVENTORY_ITEMS.find(x=>x.id==='inv-shirt-blue');
+  const product=file && await isolateProduct(await localImage(file),null,'Tops',32);
+  const item=await prepareGarment(product?.image ?? shirt.colors[0].image,'Tops',undefined,product);
+  const single=item.geometry.singleShoulder,short=item.geometry.shortCuff;
+  if (single ? item.sleeves : !item.sleeves) throw Error('Unexpected sleeve atlas');
+  const type=single?'one shoulder':short?'short':'long';
+  if(type==='long' && !item.geometry.long_sleeves)throw Error('No matching sleeve test');
+  const gpu=canvas(), renderer=createOverlay(gpu);
+  const errors=[];
+  try {
+    for (const size of sizes) for (const [name,ex,ey,wx,wy] of cases) {
+      const points=Array(33).fill(null);
+      const put=(id,x,y)=>points[id]={x:1-x/w,y:y/h,z:0,visibility:1};
+      put(0,400,170); put(9,390,190); put(10,410,190);
+      ctx.fillStyle='black';ctx.fillRect(0,0,w,h);
+      ctx.fillStyle=ctx.strokeStyle='#ffff00';ctx.lineWidth=59;ctx.lineCap=ctx.lineJoin='round';
+      ctx.fillRect(305,225,190,280);
+      const hands=fingers.getContext('2d');
+      hands.clearRect(0,0,w,h);
+      for (const side of [0,1]) {
+        const x=v=>side?w-v:v;
+        put(11+side,x(320),245);put(13+side,x(ex),ey);put(15+side,x(wx),wy);
+        if (wx<0) points[15+side].visibility=.1;
+        ctx.beginPath();ctx.moveTo(w-x(320),245);ctx.lineTo(w-x(ex),ey);ctx.lineTo(w-x(wx),wy);ctx.stroke();
+        if (name==='Crossed wrists') hands.fillRect(w-x(wx)-12,wy-12,24,24);
+      }
+      if (name==='Raised sleeve gap') {
+        ctx.fillStyle='black';ctx.fillRect(w-225,134,50,12);
+      }
+      if (name==='Long hem') {
+        put(23,335,425);put(24,465,425);
+        ctx.fillRect(305,412,190,150);
+      }
+      if (name==='Shoulder notch') {
+        ctx.fillStyle='black';ctx.fillRect(w-307,215,22,32);
+      }
+      const coverage=ctx.getImageData(0,0,w,h);
+      closeShoulderGaps(coverage,points);
+      const base=name==='Long hem'?liveFit(points,w,h,item,size,{}):null;
+      const fit=liveFit(points,w,h,item,size,{coverage,segmented:true});
+      const check=newCheck(performance.now());
+      const draw=()=>renderer.draw(item,fit,w,h,coverage,source,fingers,0,check);
+      if (!draw()) throw Error(renderer.error || 'WebGL unavailable');
+      const out=canvas(), c=out.getContext('2d');
+      c.drawImage(gpu,0,0);
+      const alpha=(x,y)=>c.getImageData(x,y,1,1).data[3];
+      for(let i=0;type==='long' && wx>=0 && i<45 && !check.probes;i++){
+        await new Promise(requestAnimationFrame);
+        draw();
+      }
+      const issues=[];
+      if(single || short){
+        const probe=(x,y,covered,label)=>{
+          check.probes++;
+          if((alpha(Math.round(x),Math.round(y))>128)!==covered){check.thin++;issues.push(label);}
+        };
+        probe(400,367,true,'torso');
+        if(single){
+          const x=d=>400+single.side*d*fit.grade;
+          probe(x(74),245,true,'knot');
+          probe(x(-74),245,false,'bare shoulder');
+          probe(x(-48),272,false,'diagonal neckline');
+          probe(x(35),272,true,'covered side');
+          const y=fit.center[1]+(.25-fit.anchor[1])*fit.extent[1];
+          probe(x(111),y,true,'tie');
+          probe(x(92),y,false,'tie gap');
+        }
+        for(const sign of [-1,1]){
+          const upper=t=>[400+sign*(80+(320-ex)*t),245+t*(ey-245)];
+          if(short)probe(...upper(.4),true,'short sleeve');
+          if(name==='Sideways'||name==='Bent elbows')probe(...upper(.79),false,'past cuff');
+          if(wx>=0 && name!=='Crossed wrists')probe(400+sign*(400-wx),wy,false,'wrist');
+        }
+      } else {
+      if (wx<0) {
+        for(const x of [6,50,105,w-6,w-50,w-105]){
+          check.probes++;
+          if(alpha(x,ey)<200) check.thin++;
+        }
+      }
+      if (!check.probes || check.thin) issues.push('sleeve coverage');
+      if (alpha(400,367)<200 || alpha(20,20)>0) issues.push('torso or background');
+      if (name==='Crossed wrists' && (alpha(wx,wy)>20 || alpha(w-wx,wy)>20)) issues.push('hand overlap');
+      if (name==='Resting cuffs' && (alpha(wx,wy-9)<200 || alpha(wx,wy+42)>20)) issues.push('cuff');
+      if (name==='Raised sleeve gap' && (alpha(200,140)<200 || alpha(150,140)>20)) issues.push('raised gap');
+      if (name==='Raised cuff' && (alpha(200,54)<200 || alpha(200,32)>20)) issues.push('wrist extension');
+      if (base && item.geometry.longTop) {
+        if (alpha(400,510)<200) issues.push('long top hem');
+      } else if (base) {
+        const edge=base.center[1]+base.extent[1]*(1-base.anchor[1]);
+        if (fit.extent[1]<=base.extent[1] || alpha(400,edge+9)<200 || alpha(400,edge+36)>20) issues.push('hem');
+      }
+      if (name==='Shoulder notch' && alpha(296,241)<200) issues.push('shoulder');
+      }
+      if (issues.length) errors.push(size+' '+name+' '+issues.join(', '));
+      if(sizes.length>1 && size!=='M' && !issues.length)continue;
+      const fig=document.createElement('figure'), label=document.createElement('figcaption');
+      label.textContent=(file?.name || 'Oxford')+' '+size+' '+name+' · '+(issues.length?'Review':'Pass')+' · '+check.thin+'/'+check.probes+' low opacity';
+      fig.append(out,label);
+      document.querySelector('main').append(fig);
+    }
+    return type+' · '+(errors.length ? errors.join(' / ') : 'All '+cases.length*sizes.length+' checks passed')+' · '+renderer.adapter;
+  } finally { renderer.dispose(true); }
+}
+async function check(event){
+  event?.preventDefault();
+  const button=document.querySelector('button');
+  button.disabled=true;
+  document.querySelector('main').replaceChildren();
+  result.textContent='Preparing garment…';
+  try {
+    const files=Array.from(document.querySelector('input').files);
+    const sizes=document.querySelector('select').value.split('/');
+    const summary=[];
+    for(const file of files.length ? files : [null]){
+      result.textContent='Preparing '+(file?.name || 'Oxford');
+      try { summary.push((file?.name || 'Oxford')+' · '+await run(file,sizes)); }
+      catch(error){summary.push((file?.name || 'Oxford')+' · Test error: '+error.message);}
+    }
+    result.replaceChildren(...summary.map(text=>Object.assign(document.createElement('span'),{textContent:text,style:'display:block'})));
+  }
+  catch(error) { result.textContent='Test error: '+error.message; }
+  finally { button.disabled=false; }
+}
+document.querySelector('form').addEventListener('submit',check);
+document.querySelector('#dressTest').onclick=async event=>{
+  const files=Array.from(document.querySelector('#dressFiles').files);
+  const button=event.currentTarget,report=document.querySelector('#dressReport'),main=document.querySelector('main');
+  if(!files.length){report.textContent='Select one or more dresses first.';return;}
+  button.disabled=true;
+  main.replaceChildren();
+  report.textContent='';
+  const gpu=canvas(), renderer=createOverlay(gpu);
+  try{
+    for(const file of files){
+      let count=0;
+      try{
+        const cut=await isolateProduct(await localImage(file),null,'Dresses',32);
+        const item=await prepareGarment(cut.image,'Dresses',undefined,cut);
+        const hems=[];
+        const widths=[];
+        for(const fullLength of [false,true])for(const size of ['XS','S','M','XL'])for(const lean of [0,1]){
+          const points=Array(33).fill(null);
+          for(const [id,x,y] of [[0,400,50],[9,392,66],[10,408,66],[11,340,110],[12,460,110],
+            [13,278,150],[14,522,150],[15,251,85],[16,549,85],[23,355,277],[24,445,277],
+            [25,340,408],[26,460,408],[27,316,548],[28,484,548]])
+            points[id]={x:1-(x+(id<23?lean*24:0))/w,y:y/h,z:0,visibility:1};
+          item.geometry.fullLength=fullLength;
+          const fit=liveFit(points,w,h,item,size);
+          if(!fit || !renderer.draw(item,fit,w,h,null,source,null))throw Error('No render');
+          const out=canvas(),c=out.getContext('2d',{willReadFrequently:true});
+          c.drawImage(gpu,0,0);
+          const data=c.getImageData(0,0,w,h).data;
+          const ink=(x,y)=>data[4*(y*w+x)+3]>128;
+          if(!ink(400+lean*14,190)||!ink(400,270)||ink(100,200)||ink(400,40))throw Error('Check torso or backdrop');
+          const rowWidth=y=>{
+            let a=0,b=w-1;
+            while(a<w&&!ink(a,y))a++;
+            while(b>a&&!ink(b,y))b--;
+            return Math.max(0,b-a+1);
+          };
+          const hemY=277+.8*(fit.center[1]+(1-fit.anchor[1])*fit.extent[1]-277);
+          const profile=[112,160,211,277,Math.round(hemY)].map(rowWidth);
+          const [strap,chest,waist,hip,skirt]=profile.map(n=>n/(120*fit.grade));
+          if((!item.sleeves && (strap>1.05||chest>1.2||chest<.72)) ||
+            waist>1.13||waist<.6||hip>1.42||hip<.85||skirt>2.05||skirt<.84)
+            throw Error(size+' widths '+profile.join('/'));
+          if(!fullLength && size==='M' && !lean)widths.push(...profile);
+          if(size==='M' && !lean){
+            let end=h-1;while(end>0&&!ink(400,end))end--;
+            hems.push(end);
+            const fig=document.createElement('figure'),label=document.createElement('figcaption');
+            label.textContent=file.name+' · '+(fullLength?'ankle':'standard')+' · row '+end;
+            fig.append(out,label);main.append(fig);
+          }
+          count++;
+        }
+        if(hems[1]<=hems[0]+40)throw Error('Length change too small');
+        report.textContent+=file.name+' · '+count+'/16 · hems '+hems.join('/')+' · widths '+widths.join('/')+'\n';
+      }catch(e){report.textContent+=file.name+' · Review '+e.message+' after '+count+'\n';}
+    }
+  }finally{renderer.dispose(true);button.disabled=false;}
+};
+document.querySelector('#outfits').onclick=async event=>{
+  const button=event.currentTarget, report=document.querySelector('#outfitReport');
+  const main=document.querySelector('main');
+  main.replaceChildren();
+  button.disabled=true;
+  const points=Array(33).fill(null);
+  for(const [id,x,y] of [[0,400,48],[9,392,66],[10,408,66],[11,340,110],[12,460,110],
+    [13,265,160],[14,535,160],[15,253,86],[16,547,86],[23,355,277],[24,445,277],
+    [25,340,408],[26,460,408],[27,316,548],[28,484,548]])points[id]={x:1-x/w,y:y/h,z:0,visibility:1};
+  const gpu=canvas(),renderer=createOverlay(gpu);
+  const draw=(item,fit,c)=>{
+    if(!fit || !renderer.draw(item,fit,w,h,null,source,null))throw Error('Missing layer');
+    c.drawImage(gpu,0,0);
+  };
+  let count=0;
+  try{
+    const file=document.querySelector('input').files[0];
+    const cut=file && await isolateProduct(await localImage(file),null,'Tops',32);
+    const top=await prepareGarment(cut?.image || INVENTORY_ITEMS[0].colors[0].image,'Tops',undefined,cut);
+    for(const entry of INVENTORY_ITEMS.filter(i=>i.category!=='Tops')){
+      report.textContent='Checking '+entry.name;
+      const item=await prepareGarment(entry.colors[0].image,entry.category);
+      for(const size of ['XS','M','XL']){
+        const out=canvas(),c=out.getContext('2d',{willReadFrequently:true});
+        const opaque=(x,y)=>c.getImageData(x,y,1,1).data[3]>128;
+        const pair=entry.category==='Bottoms';
+        if(pair){
+          draw(item,fitOutfitBottom(points,w,h,item,size,{},{}),c);
+          if(!opaque(355,324) || opaque(400,180))throw Error('Bottom placement');
+          draw(top,liveFit(points,w,h,top,size),c);
+        }else draw(item,liveFit(points,w,h,item,size),c);
+        if(!opaque(400,181) || !opaque(400,256) || opaque(90,60))throw Error('Panel coverage');
+        if(size==='M'){
+          const fig=document.createElement('figure'),label=document.createElement('figcaption');
+          label.textContent=entry.name;
+          fig.append(out,label);main.append(fig);
+        }
+        count++;
+      }
+    }
+    report.textContent=count+' outfit and dress checks passed';
+  }catch(e){report.textContent+=' · '+e.message+' after '+count+' passes';}
+  finally{renderer.dispose(true);button.disabled=false;}
+};
+check();
+</script>
