@@ -28,6 +28,7 @@ import {INVENTORY_ITEMS} from './src/data/garmentInventory.js';
 import {closeShoulderGaps} from './src/shoulderMask.js';
 import {isolateProduct,localImage} from './src/shopImage.js';
 import {fitOutfitBottom} from './src/outfit.js';
+import {outfits} from './src/data/outfits.js';
 const result=document.querySelector('#result');
 const w=800,h=600;
 function canvas(){
@@ -255,9 +256,17 @@ document.querySelector('#outfits').onclick=async event=>{
     const file=document.querySelector('input').files[0];
     const cut=file && await isolateProduct(await localImage(file),null,'Tops',32);
     const top=await prepareGarment(cut?.image || INVENTORY_ITEMS[0].colors[0].image,'Tops',undefined,cut);
-    for(const entry of INVENTORY_ITEMS.filter(i=>i.category!=='Tops')){
+    const cases=INVENTORY_ITEMS.filter(i=>i.category!=='Tops').map(item=>({
+      name:item.name,category:item.category,image:item.colors[0].image
+    }));
+    for(const look of outfits)cases.push({
+      name:look.name+' + '+look.bottom.item.shortName,category:'Bottoms',
+      image:look.bottom.color.image,topImage:look.top.color.image
+    });
+    for(const entry of cases){
       report.textContent='Checking '+entry.name;
-      const item=await prepareGarment(entry.colors[0].image,entry.category);
+      const item=await prepareGarment(entry.image,entry.category);
+      const shirt=entry.topImage ? await prepareGarment(entry.topImage,'Tops') : top;
       for(const size of ['XS','M','XL']){
         const out=canvas(),c=out.getContext('2d',{willReadFrequently:true});
         const opaque=(x,y)=>c.getImageData(x,y,1,1).data[3]>128;
@@ -265,7 +274,8 @@ document.querySelector('#outfits').onclick=async event=>{
         if(pair){
           draw(item,fitOutfitBottom(points,w,h,item,size,{},{}),c);
           if(!opaque(355,324) || opaque(400,180))throw Error('Bottom placement');
-          draw(top,liveFit(points,w,h,top,size),c);
+          const topSize=entry.topImage ? ({XS:'XL',M:'M',XL:'XS'})[size] : size;
+          draw(shirt,liveFit(points,w,h,shirt,topSize),c);
         }else draw(item,liveFit(points,w,h,item,size),c);
         if(!opaque(400,181) || !opaque(400,256) || opaque(90,60))throw Error('Panel coverage');
         if(size==='M'){

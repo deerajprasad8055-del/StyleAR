@@ -27,6 +27,7 @@ export const SIZE_CHART_SPECS = {
 export const INVENTORY_ITEMS = [
   {
     id: 'inv-tee-pink',
+    shortName: 'Crew tee',
     name: 'Fitted Crewneck Cotton Tee',
     category: 'Tops',
     type: 'short_sleeve',
@@ -64,6 +65,7 @@ export const INVENTORY_ITEMS = [
   },
   {
     id: 'inv-shirt-blue',
+    shortName: 'Oxford',
     name: 'Tailored Oxford Dress Shirt',
     category: 'Tops',
     type: 'long_sleeve',
@@ -94,6 +96,7 @@ export const INVENTORY_ITEMS = [
   },
   {
     id: 'inv-jacket-denim',
+    shortName: 'Denim',
     name: 'Vintage Trucker Denim Jacket',
     category: 'Tops',
     type: 'jacket',
@@ -118,6 +121,7 @@ export const INVENTORY_ITEMS = [
   },
   {
     id: 'inv-hoodie-red',
+    shortName: 'Hoodie',
     name: 'Urban Heavyweight Hoodie',
     category: 'Tops',
     type: 'hoodie',
@@ -137,11 +141,18 @@ export const INVENTORY_ITEMS = [
         hex: '#94a3b8',
         image: 'http://127.0.0.1:8000/catalog/inv-hoodie-red/94a3b8.png',
         stock: { XS: 5, S: 10, M: 18, L: 12, XL: 8 }
+      },
+      {
+        name: 'Forest Green',
+        hex: '#205a44',
+        image: 'http://127.0.0.1:8000/catalog/inv-hoodie-red/205a44.png',
+        stock: { XS: 4, S: 8, M: 12, L: 8, XL: 4 }
       }
     ]
   },
   {
     id: 'inv-dress-summer',
+    shortName: 'Wrap',
     name: 'Summer Silhouette Wrap Dress',
     category: 'Dresses',
     type: 'dress',
@@ -167,6 +178,7 @@ export const INVENTORY_ITEMS = [
   },
   {
     id: 'inv-dress-evening',
+    shortName: 'Slip',
     name: 'Silk Satin Evening Slip Dress',
     category: 'Dresses',
     type: 'dress',
@@ -186,11 +198,18 @@ export const INVENTORY_ITEMS = [
         hex: '#0f172a',
         image: 'http://127.0.0.1:8000/catalog/inv-dress-evening/0f172a.png',
         stock: { XS: 7, S: 12, M: 18, L: 10, XL: 4 }
+      },
+      {
+        name: 'Deep Teal',
+        hex: '#11635f',
+        image: 'http://127.0.0.1:8000/catalog/inv-dress-evening/11635f.png',
+        stock: { XS: 4, S: 8, M: 12, L: 8, XL: 4 }
       }
     ]
   },
   {
     id: 'inv-dress-boho',
+    shortName: 'Maxi',
     name: 'Bohemian Tiered Ruffle Maxi',
     category: 'Dresses',
     type: 'dress',
@@ -215,6 +234,7 @@ export const INVENTORY_ITEMS = [
   },
   {
     id: 'inv-dress-linen',
+    shortName: 'Shirt dress',
     name: 'Classic Linen Button Shirt Dress',
     category: 'Dresses',
     type: 'dress',
@@ -239,6 +259,7 @@ export const INVENTORY_ITEMS = [
   },
   {
     id: 'inv-pant-palazzo',
+    shortName: 'Palazzo',
     name: 'Flowy Pleated Palazzo Trousers',
     category: 'Bottoms',
     type: 'trousers',
@@ -263,6 +284,7 @@ export const INVENTORY_ITEMS = [
   },
   {
     id: 'inv-pant-denim',
+    shortName: 'Jeans',
     name: 'Classic Straight-Leg Denim Jeans',
     category: 'Bottoms',
     type: 'jeans',
@@ -287,6 +309,7 @@ export const INVENTORY_ITEMS = [
   },
   {
     id: 'inv-skirt-pleated',
+    shortName: 'Skirt',
     name: 'High-Waisted A-Line Pleated Skirt',
     category: 'Bottoms',
     type: 'skirt',
@@ -312,6 +335,7 @@ export const INVENTORY_ITEMS = [
   },
   {
     id: 'inv-pant-chino',
+    shortName: 'Chinos',
     name: 'Tailored Slim-Fit Chino Trousers',
     category: 'Bottoms',
     type: 'trousers',
@@ -331,6 +355,12 @@ export const INVENTORY_ITEMS = [
         hex: '#475569',
         image: 'http://127.0.0.1:8000/catalog/inv-pant-chino/475569.png',
         stock: { XS: 6, S: 11, M: 14, L: 9, XL: 4 }
+      },
+      {
+        name: 'Jet Black',
+        hex: '#202127',
+        image: 'http://127.0.0.1:8000/catalog/inv-pant-chino/202127.png',
+        stock: { XS: 4, S: 8, M: 12, L: 8, XL: 4 }
       }
     ]
   }

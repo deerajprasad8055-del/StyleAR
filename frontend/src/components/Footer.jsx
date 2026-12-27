@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shirt, Github, Mail, Heart } from 'lucide-react';
+import { Shirt, Github, Heart } from 'lucide-react';
 
 const Footer = ({ isDark = true }) => {
   const year = new Date().getFullYear();
@@ -33,24 +33,15 @@ const Footer = ({ isDark = true }) => {
           {/* Links */}
           <div className="flex items-center gap-4">
             <a
-              href="https://github.com"
+              href="https://github.com/deerajprasad8055-del/StyleAR"
               target="_blank"
               rel="noopener noreferrer"
               className={`p-2 rounded-lg transition-all ${
                 isDark ? 'text-slate-500 hover:text-white hover:bg-slate-800' : 'text-slate-400 hover:text-slate-800 hover:bg-gray-100'
               }`}
-              title="GitHub"
+              aria-label="StyleAR on GitHub" title="StyleAR on GitHub"
             >
               <Github size={16} />
-            </a>
-            <a
-              href="mailto:support@stylear.ai"
-              className={`p-2 rounded-lg transition-all ${
-                isDark ? 'text-slate-500 hover:text-white hover:bg-slate-800' : 'text-slate-400 hover:text-slate-800 hover:bg-gray-100'
-              }`}
-              title="Contact"
-            >
-              <Mail size={16} />
             </a>
             <span className={`text-[10px] font-bold uppercase tracking-widest px-2 py-1 rounded-full ${
               isDark ? 'bg-slate-800 text-slate-500' : 'bg-gray-100 text-slate-400'

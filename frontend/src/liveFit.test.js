@@ -758,7 +758,7 @@ test('catalog variants reference matching single-garment textures', () => {
     assert.equal(new URL(color.image).pathname, '/catalog/'+item.id+'/'+color.hex.slice(1)+'.png');
     urls.add(color.image);
   }
-  assert.equal(urls.size,27);
+  assert.equal(urls.size,30);
 });
 test('empty silhouette and off-centre couch do not start a track', () => {
   const p = pose(), h = {};

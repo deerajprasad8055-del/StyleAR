@@ -9,8 +9,8 @@ const pairs=INVENTORY_ITEMS.filter(item=>item.category==='Bottoms').flatMap(item
 function OutfitPicker({bottom,setPair}){
   const [file,setFile]=useState(null);
   return <div className="flex flex-wrap gap-2 items-center text-sm">
-    <label>Outfit
-      <select aria-label="Outfit bottom" className="ml-2 max-w-full rounded-lg bg-slate-800 p-2"
+    <label className="flex items-center gap-2 min-w-0 max-w-full">Outfit
+      <select aria-label="Outfit bottom" className="min-w-0 rounded-lg bg-slate-800 p-2"
         value={bottom?.prepared ? 'upload' : bottom?.image || ''}
         onChange={e=>{
           const choice=pairs.find(p=>p.image===e.target.value);

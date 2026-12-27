@@ -1,3 +1,5 @@
+import CatalogShelf, {CatalogPreview} from './components/CatalogShelf';
+import {outfitBottom} from './data/outfits.js';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import axios from 'axios';
 import LandingPage from './pages/LandingPage';
@@ -612,6 +614,14 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                     );
                   })}
                 </div>
+                <CatalogShelf key={garmentCategory} items={categoryItems} selection={selection}
+                  onItem={handleSelectItem}
+                  onOutfit={look=>{
+                    handleSelectItem(look.top.item);
+                    setSelectedColor(look.top.color);
+                    setPair(outfitBottom(look,pair?.size));
+                  }}
+                  onSample={file=>{setPending({file,category:garmentCategory});}}/>
 
                 <div className="mb-3 rounded-xl bg-slate-900 p-3 text-sm text-blue-200">
                   <label htmlFor="garment-upload-app" className="underline cursor-pointer">Upload product images</label> or paste with Ctrl+V
@@ -638,24 +648,8 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                     setError(null);
                   }}/>}
                 {/* Garment Image Preview Card */}
-                <div className="relative w-full aspect-[4/3] rounded-2xl overflow-hidden bg-slate-950/60 border border-slate-800 flex items-center justify-center group mb-3">
-                  <img src={garmentImg} alt={garmentName} className="w-full h-full object-contain p-2" />
-
-                  {isCustomUpload && (
-                    <button
-                      onClick={handleRemoveCustomGarment}
-                      className="absolute top-2.5 right-2.5 bg-slate-900/80 hover:bg-slate-950 p-2 rounded-xl text-slate-400 hover:text-white transition-colors cursor-pointer z-10"
-                      title="Reset to inventory preset"
-                    >
-                      <X size={14} />
-                    </button>
-                  )}
-                  {/* Variant Tag overlay */}
-                  <div className="absolute bottom-2 left-2 right-2 bg-slate-950/80 backdrop-blur-md border border-slate-800 px-3 py-1.5 rounded-xl flex items-center justify-between text-[11px]">
-                    <span className="font-extrabold text-white truncate max-w-[180px]">{garmentName}</span>
-                    <span className="font-bold text-blue-400">{currentVariant.price}</span>
-                  </div>
-                </div>
+                <CatalogPreview selection={selection} name={garmentName} price={currentVariant.price}
+                  onReset={isCustomUpload ? handleRemoveCustomGarment : null} onUnpair={()=>setPair(null)}/>
 
                 {/* Quick Add To Cart Button directly on preview card */}
                 {isCustomUpload ? <p className="mb-3 text-sm text-slate-400">Personal preview · select a Store item to add it to your cart.</p> :
@@ -788,50 +782,8 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                   )}
                 </div>
 
-                {/* Catalog item picker & Custom Upload toggle */}
-                <div className="space-y-2 pt-2 border-t border-slate-800/80">
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest">Inventory Catalog</span>
-                    <input
-                      type="file"
-                      id="garment-upload-app" multiple
-                      accept="image/jpeg,image/jpg,image/png,image/webp,image/avif"
-                      onChange={handleGarmentUpload}
-                      className="hidden"
-                    />
-                    <label
-                      htmlFor="garment-upload-app"
-                      className="flex items-center gap-1.5 px-3 py-1 rounded-lg border border-blue-500/40 hover:border-blue-400 text-[10px] font-bold bg-blue-600/15 text-blue-300 hover:text-white cursor-pointer transition-all shadow-sm"
-                      title="Choose a garment photo"
-                    >
-                      <Upload size={11} /> Upload image
-                    </label>
-                  </div>
-
-                  <div className="grid grid-cols-4 gap-2">
-                    {categoryItems.map((item) => {
-                      const isItemActive = !isCustomUpload && selectedInventoryItem.id === item.id;
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => handleSelectItem(item)}
-                          className={`p-1.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col items-center gap-1 group ${
-                            isItemActive
-                              ? 'bg-blue-600/15 border-blue-500 shadow-md ring-1 ring-blue-500/40'
-                              : 'bg-slate-950/50 border-slate-800 hover:border-slate-700 hover:bg-slate-900/60'
-                          }`}
-                          title={item.name}
-                        >
-                          <div className="w-12 h-12 rounded-lg overflow-hidden bg-slate-900/60 flex items-center justify-center">
-                            <img src={item.colors[0]?.image} alt={item.name} className="w-full h-full object-cover group-hover:scale-105 transition-transform" />
-                          </div>
-                          <span className="text-[9px] font-bold text-slate-300 truncate w-full text-center">{item.name}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
+                <input type="file" id="garment-upload-app" multiple accept="image/jpeg,image/jpg,image/png,image/webp,image/avif"
+                  onChange={handleGarmentUpload} className="hidden"/>
               </div>
 
               {/* 2. Alignment & Capture Module */}
