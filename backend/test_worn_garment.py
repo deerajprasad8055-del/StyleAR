@@ -1,13 +1,55 @@
 import unittest
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw
+from unittest.mock import patch
 
-from app.services.worn_garment import isolate_labels
+from app.services.worn_garment import isolate_labels, clear_hanger, worn_item
 from app.services.vton_service import analyze_garment_geometry
 
 
 class WornGarmentTest(unittest.TestCase):
+    def test_switching_garments_reuses_only_recent_label_maps(self):
+        from collections import OrderedDict
+        from app.services import worn_garment as service
+        with patch.object(service, "_labels", OrderedDict()), patch.object(service, "_worker") as worker:
+            worker.poll.return_value = None
+            worker.stdout.read.return_value = bytes(16)
+
+            def parse(i):
+                return service._parse(Image.new("RGB", (4, 4), (i, 0, 0)), None, lambda _: None)
+
+            first = parse(0)
+            parse(1)
+            self.assertIs(parse(0), first)
+            self.assertEqual(worker.stdin.write.call_count, 2)
+            for i in range(2, 9):
+                parse(i)
+            self.assertEqual(len(service._labels), 8)
+            self.assertIs(parse(0), first)
+            parse(1)
+            self.assertEqual(worker.stdin.write.call_count, 10)
+
+    def test_hanger_skips_worker_but_head_and_crop_do_not(self):
+        for background in ("tan", "white", "navy"):
+            photo = Image.new("RGBA", (256, 320), background)
+            pen = ImageDraw.Draw(photo)
+            pen.arc((118, 8, 138, 28), 170, 450, fill="gray", width=3)
+            pen.line((128, 27, 128, 43), fill="gray", width=3)
+            pen.polygon([(128, 40), (220, 77), (240, 270), (16, 270), (36, 77)], "maroon")
+            self.assertTrue(clear_hanger(photo.convert("RGB")))
+            with patch("app.services.worn_garment._snapshot", return_value=True), \
+                    patch("app.services.worn_garment._parse") as parse:
+                stages = []
+                self.assertIsNone(worn_item(photo, "Tops", 32, stages.append))
+                parse.assert_not_called()
+                self.assertEqual(stages, ["hanger"])
+                pen.ellipse((90, 5, 166, 70), fill="sienna")
+                parse.return_value = np.zeros((320, 256), dtype=np.uint8)
+                worn_item(photo, "Tops", 32)
+                parse.assert_called_once()
+                self.assertFalse(clear_hanger(photo.crop((0, 48, 256, 320)).convert("RGB")))
+
     def setUp(self):
         self.labels = np.zeros((400, 280), dtype=np.uint8)
         a = self.labels

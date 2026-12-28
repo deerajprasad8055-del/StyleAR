@@ -111,6 +111,21 @@ export function topSilhouette(pixels,geometry){
   const shape=singleShoulder(pixels);
   if(shape)return {singleShoulder:shape,sleeveless:true,long_sleeves:false,sleeve_end:null,seam_y:null};
   const {data,width:w,height:h}=pixels;
+  // Two separated straps above a broad, continuous torso distinguish
+  // tanks from crew necks, open plackets and hanging long sleeves.
+  const coverage=(y,a,b)=>{
+    const start=Math.floor(y*h)*w;
+    let count=0;
+    for(let x=Math.floor(a*w);x<Math.floor(b*w);x++)
+      if(data[4*(start+x)+3]>=128)count++;
+    return count/w;
+  };
+  if(h>w && [.04,.065,.09].every(y=>coverage(y,.40,.60)<.015 &&
+      coverage(y,0,.40)>.045 && coverage(y,.60,1)>.045 &&
+      coverage(y,0,1)<.62) &&
+      [.31,.46,.64,.8].every(y=>coverage(y,0,1)>.71 && coverage(y,.27,.73)>.42)){
+    return {sleeveless:true,long_sleeves:false,sleeve_end:null};
+  }
   if(geometry.longTop || geometry.seam_y==null || h>w*1.85)return {};
   const edges=Array.from({length:78},(_,i)=>{
     const offset=Math.floor(h*i/100)*w;
@@ -119,13 +134,19 @@ export function topSilhouette(pixels,geometry){
     while(r>=l && data[4*(offset+r)+3]<128)r--;
     return [Math.min(l,w-1-r)/w,Math.max(l,w-1-r)/w];
   });
-  const peak=edges.findIndex(([,outer],i)=>i>=8 && i<35 && outer<.035);
+  const peak=edges.findIndex(([,outer],i)=>i>=8 && i<55 && outer<.035);
   if(peak<0 || edges.slice(peak,peak+10).filter(([,outer])=>outer<.075).length<3)return {};
-  for(let i=peak+3;i<=46;i++){
+  for(let i=peak+3;i<=63;i++){
     if(edges[i][0]<.125 || edges[i][1]<.135)continue;
     // Check both edges independently. A folded arm on one side is not
     // enough evidence to shorten the other sleeve.
     if(edges.slice(i).some(([min,max])=>min<.10 || max>.33))return {};
+    // A late cuff needs a distinct step on both sides, not a tapered waist.
+    if(i>46){
+      if(!edges.slice(i-9,i).some(([,outer])=>outer<.055))continue;
+      // Folded jacket cuffs continue to taper below the elbows.
+      if(coverage(.88,0,1)<coverage(.72,0,1)-.085)return {};
+    }
     return {long_sleeves:false,sleeve_end:(i+1)/100,shortCuff:true};
   }
   return {};
@@ -179,7 +200,8 @@ export function separateCuffs({data,width:w,height:h},g){
     seam_y:seam,long_sleeves:true,sleeve_end:1};
 }
 
-export async function isolateProduct(image,box,category,tolerance,signal) {
+export async function isolateProduct(image,box,category,tolerance,signal,onStage) {
+  onStage?.('preparing');
   const canvas=cropCanvas(image,box);
   if(category==='Dresses' && canvas.width<=300 && canvas.height<=400){
     const ctx=canvas.getContext('2d');
@@ -189,11 +211,35 @@ export async function isolateProduct(image,box,category,tolerance,signal) {
   const body=await new Promise(resolve=>canvas.toBlob(resolve,'image/png'));
   if (!body) throw Error('Could not read the selected area.');
   const params=new URLSearchParams({category,tolerance,shopper:true});
-  const response=await fetch('http://127.0.0.1:8000/live-garment?'+params,{
-    method:'POST',body,signal,headers:{'Content-Type':'application/octet-stream'}
-  });
-  const result=await response.json();
-  if (!response.ok) throw Error(result.detail || 'Could not isolate the item.');
+  const endpoint='http://127.0.0.1:8000/live-garment';
+  const job=onStage && globalThis.crypto?.randomUUID?.();
+  let timer,finished=false;
+  async function poll(){
+    try{
+      const response=await fetch(endpoint+'/progress/'+job,{signal,cache:'no-store'});
+      if(!response.ok)return;
+      const {stage}=await response.json();
+      if(stage && !finished && !signal?.aborted)onStage(stage);
+    }catch{ /* Progress is optional. The upload reports its own errors. */ }
+    if(!finished && !signal?.aborted)timer=setTimeout(poll,750);
+  }
+  if(job){
+    params.set('job',job);
+    timer=setTimeout(poll,350);
+  }
+  onStage?.('reading');
+  let result;
+  try{
+    const response=await fetch(endpoint+'?'+params,{
+      method:'POST',body,signal,headers:{'Content-Type':'application/octet-stream'}
+    });
+    result=await response.json();
+    if (!response.ok) throw Error(result.detail || 'Could not isolate the item.');
+  }finally{
+    finished=true;
+    clearTimeout(timer);
+  }
+  onStage?.('finishing');
   if(category==='Tops'){
     const cut=new Image();
     cut.src=result.image;
@@ -213,11 +259,11 @@ export async function isolateProduct(image,box,category,tolerance,signal) {
           return {...result,category,image:original.toDataURL(),geometry:{...result.geometry,...cuffs}};
         }
       }
-      if(!result.geometry.model_worn){
-        const sample=cropCanvas(cut,null,320);
-        const pixels=sample.getContext('2d').getImageData(0,0,sample.width,sample.height);
-        Object.assign(result.geometry,topSilhouette(pixels,result.geometry));
-      }
+      const sample=cropCanvas(cut,null,320);
+      const pixels=sample.getContext('2d').getImageData(0,0,sample.width,sample.height);
+      const shape=topSilhouette(pixels,result.geometry);
+      if(!result.geometry.model_worn || shape.sleeveless || shape.shortCuff)
+        Object.assign(result.geometry,shape);
     }
   }
   const g=result.geometry;

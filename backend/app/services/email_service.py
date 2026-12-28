@@ -1,4 +1,5 @@
 import datetime
+from html import escape
 import smtplib
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
@@ -28,6 +29,8 @@ def _create_server():
 
 def send_order_confirmation(customer_email: str, order_details: dict) -> bool:
     """Sends an order confirmation email to the customer."""
+    if not SMTP_USERNAME or not SMTP_PASSWORD:
+        return False
     try:
         now = datetime.datetime.now()
         formatted_date = now.strftime("%B %d, %Y")
@@ -65,8 +68,10 @@ def send_order_confirmation(customer_email: str, order_details: dict) -> bool:
         msg["To"] = customer_email
         msg["Subject"] = f"Order Confirmation – {order_id}"
 
+        product_names = escape(product_names)
+        address = {k: escape(str(v)) for k, v in address.items()}
         items_html = "".join([
-            f"<li>{item.get('name', 'Product')} - {item.get('price', '$49.99')}</li>"
+            f"<li>{escape(str(item.get('name', 'Product')))} - {escape(str(item.get('price', '')))}</li>"
             for item in items if isinstance(item, dict)
         ]) or "<li>Fashion Item</li>"
 

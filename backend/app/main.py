@@ -1,15 +1,21 @@
 import os
 import io
 import uuid
+import secrets
+import time
+import sqlite3
+import re
+from decimal import Decimal
 import shutil
 import mimetypes
+from contextlib import asynccontextmanager
 from pathlib import Path
-from fastapi import Body, FastAPI, HTTPException, Request, BackgroundTasks
+from fastapi import Body, FastAPI, HTTPException, Request, BackgroundTasks, Depends, Header
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import Response
 from app.services.catalog import catalog_png
-from app.services.worn_garment import worn_item
+from app.services.worn_garment import worn_item, preload_parser
 from PIL import Image, ImageEnhance
 
 # Register standard 3D model MIME types for proper serving headers
@@ -41,6 +47,7 @@ from app.services.database import (
     get_user_orders, 
     get_all_orders, 
     update_order_status, 
+    delete_order,
     save_otp, 
     get_otp,
     delete_otp
@@ -52,7 +59,13 @@ from datetime import datetime, timedelta
 # Initialize SQLite Database
 init_db()
 
-app = FastAPI(title="Virtual Try-On API")
+@asynccontextmanager
+async def lifespan(app):
+    preload_parser()
+    yield
+
+
+app = FastAPI(title="Virtual Try-On API", lifespan=lifespan)
 from app.ai_photo import router as ai_photo_router
 app.include_router(ai_photo_router)
 
@@ -104,30 +117,48 @@ def catalog_image(style: str, shade: str):
         raise HTTPException(404, "Unknown catalog garment") from exc
 
 
+# Only active requests have entries. Never store photos or filenames here.
+_cutout_stages = {}
+
+
+@app.get("/live-garment/progress/{job}")
+async def cutout_progress(job: uuid.UUID):
+    return {"stage": _cutout_stages.get(job)}
+
+
 @app.post("/live-garment")
 def live_garment(payload: bytes = Body(media_type="application/octet-stream"), category: str = "Tops",
-                 shopper: bool = False, tolerance: int = 32):
+                 shopper: bool = False, tolerance: int = 32, job: uuid.UUID | None = None):
     """Prepare a reusable transparent texture, without receiving webcam frames."""
+    def report(stage):
+        if job is not None:
+            _cutout_stages[job] = stage
     try:
+        report("reading")
         with Image.open(io.BytesIO(payload)) as source:
             if source.width * source.height > 24_000_000:
                 raise ValueError("Image too large")
             source.thumbnail((2048, 2048), Image.Resampling.LANCZOS)
             rgba = source.convert("RGBA")
             tolerance = max(4, min(96, tolerance))
-            worn = worn_item(rgba, category, tolerance) if shopper else None
+            worn = worn_item(rgba, category, tolerance, report) if shopper else None
+            if job is not None and _cutout_stages.get(job) != "hanger":
+                report("isolating")
             item = worn if worn is not None else extract_garment_item(
                 rgba, category, shopper=shopper, tolerance=tolerance)
+        report("measuring")
         geometry = analyze_garment_geometry(item, category)
         if not geometry:
             raise ValueError("Empty silhouette")
         if worn is not None:
             geometry["model_worn"] = True
-        return {"image": "data:image/png;base64," + pil_to_base64(item), "geometry": geometry}
+        return {"image": "data:image/png;base64," + pil_to_base64(item, compress_level=1), "geometry": geometry}
     except (OSError, ValueError, IndexError, ZeroDivisionError) as exc:
         if shopper and isinstance(exc, ValueError):
             raise HTTPException(422, str(exc)) from exc
         raise HTTPException(422, "Use a clear garment photo or transparent PNG.") from exc
+    finally:
+        _cutout_stages.pop(job, None)
 
 
 @app.post("/try-on", response_model=TryOnResponse)
@@ -247,6 +278,34 @@ async def mesh_status(session_id: str, request: Request):
         "garment_mesh_url": f"{base_url}/static/garment_model_{session_id}.glb" if garment_ready else None
     }
 
+# The local API runs in one process. Sessions expire on restart or after 8 hours.
+sessions = {}
+
+def signed_in(email, name, role):
+    now = time.monotonic()
+    for key, (_, _, expiry) in list(sessions.items()):
+        if expiry <= now:
+            sessions.pop(key, None)
+    token = secrets.token_urlsafe(32)
+    sessions[token] = (email, role, now + 28800)
+    return {"status": "success", "user": {"email": email, "name": name, "role": role, "token": token}}
+
+async def account(authorization: str = Header(default="")):
+    token = authorization.removeprefix("Bearer ")
+    session = sessions.get(token)
+    if not session or session[2] <= time.monotonic():
+        raise HTTPException(401, "Please sign in again.")
+    return session
+
+async def admin(session=Depends(account)):
+    if session[1] != "admin":
+        raise HTTPException(403, "Administrator access required.")
+
+@app.post("/logout")
+async def logout(authorization: str = Header(default="")):
+    sessions.pop(authorization.removeprefix("Bearer "), None)
+    return {"status": "success"}
+
 @app.post("/register")
 async def register(request: RegisterRequest):
     email = request.email.strip().lower()
@@ -257,7 +316,7 @@ async def register(request: RegisterRequest):
         return {"status": "error", "message": "Email and password are required"}
 
     if create_user(email, password, role="customer", name=name):
-        return {"status": "success", "user": {"email": email, "name": name, "role": "customer"}}
+        return signed_in(email, name, "customer")
     else:
         return {"status": "error", "message": "Email already registered"}
 
@@ -269,39 +328,66 @@ async def login(request: LoginRequest):
     user = get_user(email)
     if user and user['password'] == password:
         name_val = user['name'] if 'name' in user.keys() else None
-        return {"status": "success", "user": {"email": user['email'], "name": name_val, "role": user['role']}}
+        return signed_in(user['email'], name_val, user['role'])
     else:
         return {"status": "error", "message": "Invalid email or password"}
 
 @app.post("/order", response_model=OrderResponse)
-async def place_order(request: OrderRequest):
-    print(f"Processing order {request.id} for {request.customerEmail}")
+def place_order(request: OrderRequest, session=Depends(account)):
+    if request.customerEmail.strip().lower() != session[0]:
+        raise HTTPException(403, "Order must belong to the signed-in customer.")
+    fields = ("fullName", "phone", "addressLine1", "city", "pincode")
+    if not request.items or not all(str(request.address.get(k) or "").strip() for k in fields):
+        raise HTTPException(422, "Select an item and complete the delivery address.")
+    if request.paymentMethod not in ("card", "cod", "paypal"):
+        raise HTTPException(422, "Choose a payment method.")
+    if not re.fullmatch(r"AR-[A-Za-z0-9-]{1,64}", request.id):
+        raise HTTPException(422, "Invalid order number.")
+    total = Decimal(0)
+    for item in request.items:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not item["name"].strip():
+            raise HTTPException(422, "Invalid cart item.")
+        price = item.get("price")
+        if not isinstance(price, str) or not re.fullmatch(r"\$[0-9]{1,8}\.\d{2}", price):
+            raise HTTPException(422, "Invalid item price.")
+        total += Decimal(price[1:])
+    if total <= 0 or request.totalPrice != f"${total:.2f}":
+        raise HTTPException(422, "Check the cart total before ordering.")
     order_dict = request.model_dump() if hasattr(request, "model_dump") else request.dict()
     
-    # Save to SQLite
-    save_order(order_dict)
-    
-    # Send email confirmation
-    send_order_confirmation(request.customerEmail, order_dict)
-    
-    return OrderResponse(status="success", message="Order placed and recorded.")
+    try:
+        save_order(order_dict)
+    except sqlite3.IntegrityError as exc:
+        raise HTTPException(409, "This order number is already recorded.") from exc
+    sent = send_order_confirmation(session[0], order_dict)
+    return OrderResponse(status="success", message="Order placed and recorded.", emailSent=bool(sent))
 
 @app.get("/orders/{email}")
-async def get_orders(email: str):
+async def get_orders(email: str, session=Depends(account)):
+    if email.strip().lower() != session[0]:
+        raise HTTPException(403, "This order history belongs to another account.")
     orders = get_user_orders(email)
     return {"status": "success", "orders": orders}
 
-@app.get("/admin/orders")
+@app.get("/admin/orders", dependencies=[Depends(admin)])
 async def get_admin_orders():
     orders = get_all_orders()
     return {"status": "success", "orders": orders}
 
-@app.post("/admin/update-order")
+@app.delete("/admin/orders/{order_id}", dependencies=[Depends(admin)])
+async def remove_order(order_id: str):
+    if not delete_order(order_id):
+        raise HTTPException(404, "Order not found.")
+    return {"status": "success"}
+
+@app.post("/admin/update-order", dependencies=[Depends(admin)])
 async def update_order(request: UpdateOrderStatusRequest):
+    if request.status not in {"Processing", "Shipped", "Delivered"}:
+        raise HTTPException(422, "Unknown order status.")
     success = update_order_status(request.id, request.status)
     if success:
         return {"status": "success"}
-    return {"status": "error", "message": "Order not found or status update failed"}
+    raise HTTPException(404, "Order not found.")
 
 @app.post("/forgot-password")
 async def forgot_password(request: ForgotPasswordRequest):
@@ -340,6 +426,9 @@ async def reset_password(request: ResetPasswordRequest):
         # Update password cleanly via database service
         updated = update_user_password(email, request.new_password)
         if updated:
+            for token, session in list(sessions.items()):
+                if session[0] == email:
+                    sessions.pop(token, None)
             delete_otp(email)
             return {"status": "success", "message": "Password reset successfully."}
         else:

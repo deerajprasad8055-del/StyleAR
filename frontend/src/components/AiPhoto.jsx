@@ -49,7 +49,7 @@ export default function AiPhoto({ frame, landmarks, garment, segmenter, lastPose
       const { width, height } = source;
       const center = (points[11].x+points[12].x)*width/2;
       const reach = [11,12,13,14,15,16,23,24,27,28]
-        .filter(i => points[i].visibility > .55)
+        .filter(i => points[i]?.visibility > .55)
         .map(i => Math.abs(points[i].x*width-center)+height*.09);
       const crop = Math.min(width, Math.ceil(2*Math.max(height/3,...reach)));
       const x = Math.max(0,Math.min(width-crop,Math.round(center-crop/2)));
@@ -82,20 +82,21 @@ export default function AiPhoto({ frame, landmarks, garment, segmenter, lastPose
   }
 
   if (!categories[category]) return null;
+  const fabricActive = panel && garment.current?.panel===panel;
   return <>
     <button type="button" disabled={busy || !tracking} onClick={()=>capture()}
       title="Generate a still photo locally from the current webcam frame"
       className="pointer-events-auto rounded-full bg-indigo-600 disabled:bg-slate-700 text-white px-3 py-1.5 text-xs font-bold">
       {busy==='fabric' ? 'Building AI fabric…' : busy ? 'Generating locally…' : 'AI photo'}
     </button>
-    {category==='Tops' && !busy && <button type="button" disabled={!tracking || !segmenter.current}
+    {category==='Tops' && !busy && <button type="button" disabled={!fabricActive && (!tracking || !segmenter.current)}
       className="pointer-events-auto rounded-full bg-teal-800 disabled:bg-slate-700 text-white px-3 py-1.5 text-xs font-bold"
       title="Face forward, hands away from chest. Reconstruct the shirt locally once, then track it live."
       onClick={()=>{
-        if (!panel || garment.current?.panel!==panel) return capture(true);
+        if (!fabricActive) return capture(true);
         garment.current.panel=null;
         setPanel(null);
-      }}>{panel && garment.current?.panel===panel ? 'AI fabric on · Reset' : 'AI fabric'}</button>}
+      }}>{fabricActive ? 'AI fabric on · Reset' : 'AI fabric'}</button>}
     {error && <button role="alert" onClick={() => setError('')}
       className="absolute top-10 left-0 pointer-events-auto bg-slate-950 text-white rounded-xl p-2 text-xs">{error} ×</button>}
     {photo && createPortal(<div role="dialog" aria-label="Generated try-on photo" aria-modal="true"

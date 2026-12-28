@@ -12,6 +12,19 @@ from app.services.vton_service import (
 
 
 class ShopperTests(unittest.TestCase):
+    def test_dark_dress_ignores_nearby_tag_and_preserves_straps(self):
+        source = Image.new("RGBA", (400, 500), "white")
+        pen = ImageDraw.Draw(source)
+        pen.polygon([(145, 65), (255, 65), (330, 470), (70, 470)], fill="#181818")
+        for x in (146, 252):
+            pen.rectangle((x, 15, x+2, 68), fill="black")
+        pen.rectangle((332, 450, 377, 470), fill="maroon")
+        pen.rectangle((175, 195, 225, 275), fill="white")
+        item = extract_garment_item(source, "Dresses", shopper=True)
+        self.assertLess(item.width, 270)
+        self.assertGreater(item.height, 450)
+        self.assertEqual(item.getpixel((item.width//2, 220)), (255, 255, 255, 255))
+
     def test_one_touching_sleeve_uses_balanced_lower_panel(self):
         shirt = Image.new("RGBA", (400, 490))
         draw = ImageDraw.Draw(shirt)

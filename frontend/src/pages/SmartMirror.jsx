@@ -441,7 +441,7 @@ const SmartMirror = ({ onBack, theme, setTheme, photoOnly=false }) => {
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-semibold text-slate-400 flex items-center gap-1.5">
                     <ShieldCheck size={14} className={isPoseReady ? 'text-green-400' : 'text-amber-400'} />
-                    {garmentCategory === 'Bottoms' ? 'Lower Body Alignment:' : garmentCategory === 'Dresses' ? 'Whole-Body Alignment:' : 'Upper Body Alignment:'}
+                    {garmentCategory === 'Bottoms' ? 'Lower Body Alignment:' : (bottom || garmentCategory === 'Dresses') ? 'Whole-Body Alignment:' : 'Upper Body Alignment:'}
                   </span>
                   <span className={`font-bold ${isPoseReady ? 'text-green-400' : 'text-amber-400'}`}>
                     {isPoseReady ? '✔ In Dotted Section' : 'Awaiting Person in Frame...'}
@@ -575,7 +575,7 @@ const SmartMirror = ({ onBack, theme, setTheme, photoOnly=false }) => {
                   poseLandmarks={poseLandmarks}
                   poseStatus={poseStatus}
                   onReadyStateChange={handlePoseReadyChange}
-                  category={garmentCategory}
+                  category={bottom ? 'Outfit' : garmentCategory}
                 />
             </div>}
           </div>

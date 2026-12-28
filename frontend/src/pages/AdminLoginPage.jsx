@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Mail, Lock, Shield, ArrowLeft, AlertCircle, Sun, Moon } from 'lucide-react';
 import Footer from '../components/Footer';
+import {storeURL} from '../store';
 
 const AdminLoginPage = ({ onLogin, onBack, theme, setTheme }) => {
   const isDark = theme === 'dark';
@@ -13,7 +14,7 @@ const AdminLoginPage = ({ onLogin, onBack, theme, setTheme }) => {
     setError('');
 
     try {
-      const response = await fetch('http://127.0.0.1:8000/login', {
+      const response = await fetch(storeURL + '/login', {
         method: 'POST',
         headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({email, password})

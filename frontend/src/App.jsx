@@ -1,7 +1,7 @@
 import CatalogShelf, {CatalogPreview} from './components/CatalogShelf';
 import {outfitBottom} from './data/outfits.js';
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
-import axios from 'axios';
+import {storeClient, publishedInventory} from './store';
 import LandingPage from './pages/LandingPage';
 import LoginPage from './pages/LoginPage';
 import RegisterPage from './pages/RegisterPage';
@@ -17,16 +17,19 @@ import { grades } from './liveFit';
 import SizeChartModal from './components/SizeChartModal';
 import { INVENTORY_ITEMS, getGarmentVariant, SIZE_CHART_SPECS } from './data/garmentInventory';
 import { 
-  Sparkles, Shirt, Box, ChevronRight, LogOut, User, ArrowLeft, ShoppingCart, 
-  Trash2, Check, Sun, Moon, Menu, X, Camera, Upload, Download, History, 
-  AlertCircle, CheckCircle2, ShieldCheck, Settings2, Ruler, Palette, Info, Lock 
+  Sparkles, Shirt, Box, LogOut, User, ArrowLeft, ShoppingCart,
+  Trash2, Check, Sun, Moon, Menu, X, Camera, History,
+  AlertCircle, CheckCircle2, ShieldCheck, Settings2, Ruler, Palette
 } from 'lucide-react';
 
 
 
 // Main Try-On Application Component (Login Mode with Full Smart Mirror Live Capture & E-Commerce Integration)
-const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
+const TryOnApp = ({ user, onLogout, theme, setTheme }) => {
   const isDark = theme === 'dark';
+  const api = useMemo(()=>storeClient(user.token),[user.token]);
+  const catalog = useMemo(()=>[...INVENTORY_ITEMS,...publishedInventory()],[]);
+  const storageKey = useCallback(key => key + ':' + user.email,[user.email]);
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   // ─── Inventory Garment & Variant State ───
@@ -65,8 +68,8 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
         fitLabel: specs.fitLabel
       };
     }
-    return getGarmentVariant(selectedInventoryItem.id, selectedColor?.name, selectedSize);
-  }, [product, selectedInventoryItem, selectedColor, selectedSize, garmentCategory]);
+    return getGarmentVariant(selectedInventoryItem.id, selectedColor?.name, selectedSize, catalog);
+  }, [product, selectedInventoryItem, selectedColor, selectedSize, garmentCategory, catalog]);
 
   const garmentImg = currentVariant.image;
   const garmentName = currentVariant.name;
@@ -114,38 +117,35 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
 
   // ─── Cart & E-Commerce State ───
   const [cart, setCart] = useState(() => {
-    const saved = localStorage.getItem('user_cart');
+    const saved = localStorage.getItem(storageKey('user_cart'));
     return saved ? JSON.parse(saved) : [];
   });
   const [selectedCartIds, setSelectedCartIds] = useState(() => {
-    const saved = localStorage.getItem('user_selected_cart');
-    return saved ? JSON.parse(saved) : [];
+    const saved = localStorage.getItem(storageKey('user_selected_cart'));
+    return saved ? JSON.parse(saved).filter(id=>cart.some(item=>item.cartId===id)) : [];
   });
   const [addedToCart, setAddedToCart] = useState(false);
 
   // Persist cart to localStorage
   useEffect(() => {
-    localStorage.setItem('user_cart', JSON.stringify(cart));
-  }, [cart]);
-
-  useEffect(() => {
-    localStorage.setItem('user_selected_cart', JSON.stringify(selectedCartIds));
-  }, [selectedCartIds]);
-
-  // Sync selection if cart changes
-  useEffect(() => {
-    if (selectedCartIds.length > 0) {
-      const validIds = cart.map(i => i.cartId);
-      setSelectedCartIds(prev => prev.filter(id => validIds.includes(id)));
+    try {
+      localStorage.setItem(storageKey('user_cart'), JSON.stringify(cart));
+      localStorage.setItem(storageKey('user_selected_cart'), JSON.stringify(selectedCartIds));
+    } catch {
+      console.warn('Browser storage full. Cart changes will only last in this tab.');
     }
-  }, [cart]);
+  }, [cart, selectedCartIds, storageKey]);
 
-  // Steps: 1: Live Smart Mirror Try-On, 5: Shopping Cart, 6: Checkout Details, 7: Order History, 8: Profile
-  const [step, setStep] = useState(1);
+  // Steps: 1: Live Smart Mirror Try-On, 5: Shopping Cart, 6: Checkout Details, 7: Order History, 8: Profile, 9: Address editor
+  const [step, changeStep] = useState(1);
+  const setStep = next => {
+    if (next !== 5) setOrderPlaced(false);
+    changeStep(next);
+  };
   const [orderPlaced, setOrderPlaced] = useState(false);
   const [orderPage, setOrderPage] = useState(1);
   const [deliveryAddress, setDeliveryAddress] = useState(() => {
-    const saved = localStorage.getItem('saved_address');
+    const saved = localStorage.getItem(storageKey('saved_address'));
     return saved ? JSON.parse(saved) : { 
       fullName: '', 
       phone: '', 
@@ -159,13 +159,16 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
   });
   const [paymentMethod, setPaymentMethod] = useState('card');
   const [orders, setOrders] = useState([]);
+  const [historyError,setHistoryError]=useState('');
 
   // Fetch orders from backend
   useEffect(() => {
     if (step === 7 && user?.email) {
       const fetchOrders = async () => {
+        setHistoryError('');
+        setOrderPage(1);
         try {
-          const response = await axios.get(`http://127.0.0.1:8000/orders/${user.email}`);
+          const response = await api.get(`/orders/${encodeURIComponent(user.email)}`);
           const parsedOrders = (response.data.orders || []).map(o => ({
             ...o,
             items: typeof o.items === 'string' ? JSON.parse(o.items) : o.items,
@@ -174,12 +177,12 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
           }));
           setOrders(parsedOrders);
         } catch (err) {
-          console.error("Failed to fetch user orders:", err);
+          setHistoryError(err.response?.data?.detail || 'Could not load order history.');
         }
       };
       fetchOrders();
     }
-  }, [step, user]);
+  }, [step, user, api]);
 
   // Category switch
   const handleSelectCategory = (cat) => {
@@ -273,6 +276,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
 
   const removeFromCart = (cartId) => {
     setCart(cart.filter(item => item.cartId !== cartId));
+    setSelectedCartIds(prev=>prev.filter(id=>id!==cartId));
   };
 
   // Condition for enabling Try-On execution button
@@ -287,7 +291,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
     if (!isPoseReady && !overridePose) {
       if (garmentCategory === 'Bottoms') {
         setError('No person detected in lower body dotted section! Please step into view so your hips and legs are aligned inside the dotted silhouette.');
-      } else if (garmentCategory === 'Dresses') {
+      } else if (bottom || garmentCategory === 'Dresses') {
         setError('No person detected in whole-body dotted section! Please step back so your entire silhouette is aligned inside the dotted guide.');
       } else {
         setError('No person detected inside the dotted human body silhouette! Please step into the frame and align inside the dotted silhouette to try on.');
@@ -318,7 +322,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
   };
 
   const availableSizes = ['XS', 'S', 'M', 'L', 'XL'];
-  const categoryItems = INVENTORY_ITEMS.filter((item) => item.category === garmentCategory);
+  const categoryItems = catalog.filter((item) => item.category === garmentCategory);
 
   return (
     <div className={`min-h-screen transition-colors duration-300 ${isDark ? 'bg-slate-950 text-slate-100' : 'bg-slate-50 text-slate-800'} selection:bg-blue-500/30`}>
@@ -591,7 +595,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                 {/* Category Filter Tabs */}
                 <div className="grid grid-cols-3 gap-1.5 p-1.5 bg-slate-950/70 rounded-2xl border border-slate-800 mb-3.5 shadow-inner">
                   {['Tops', 'Bottoms', 'Dresses'].map((cat) => {
-                    const count = INVENTORY_ITEMS.filter((i) => i.category === cat).length;
+                    const count = catalog.filter((i) => i.category === cat).length;
                     const isActive = garmentCategory === cat;
                     return (
                       <button
@@ -802,7 +806,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                   <div className="flex items-center justify-between text-xs">
                     <span className="font-semibold text-slate-400 flex items-center gap-1.5">
                       <ShieldCheck size={14} className={isPoseReady ? 'text-green-400' : 'text-amber-400'} />
-                      {garmentCategory === 'Bottoms' ? 'Lower Body Alignment:' : garmentCategory === 'Dresses' ? 'Whole-Body Alignment:' : 'Upper Body Alignment:'}
+                      {garmentCategory === 'Bottoms' ? 'Lower Body Alignment:' : (bottom || garmentCategory === 'Dresses') ? 'Whole-Body Alignment:' : 'Upper Body Alignment:'}
                     </span>
                     <span className={`font-bold ${isPoseReady ? 'text-green-400' : 'text-amber-400'}`}>
                       {isPoseReady ? '✔ In Dotted Section' : 'Awaiting Person in Frame...'}
@@ -950,7 +954,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                     poseLandmarks={poseLandmarks}
                     poseStatus={poseStatus}
                     onReadyStateChange={handlePoseReadyChange}
-                    category={garmentCategory}
+                    category={bottom ? 'Outfit' : garmentCategory}
                   />
                   </>}
               </div>
@@ -983,14 +987,14 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                 </div>
                 <h3 className={`text-3xl font-bold mb-2 ${isDark ? 'text-white' : 'text-slate-800'}`}>Order placed successfully!</h3>
                 <p className="text-slate-400 mb-8 max-w-md mx-auto">
-                  Confirmation sent to <span className="text-blue-400">{user?.email}</span>. 
+                  {orderPlaced.emailSent ? 'Confirmation sent to ' + user.email : 'Order saved. Email confirmation was not sent.'}
                 </p>
                 
                 {/* Tracking Progress */}
                 <div className="max-w-2xl mx-auto mb-10">
                   <div className="flex justify-between mb-4">
                     <h4 className="text-sm font-bold uppercase tracking-widest text-slate-500">Track Order</h4>
-                    <span className="text-xs text-blue-400 font-mono">AR-{Math.floor(Math.random() * 1000000)}</span>
+                    <span className="text-xs text-blue-400 font-mono">{orderPlaced.id}</span>
                   </div>
                   <div className="relative pt-8 pb-4">
                     <div className="absolute top-0 left-0 w-full h-1 bg-slate-800 rounded-full">
@@ -1049,7 +1053,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
 
                 <button 
                   onClick={() => {
-                    setCart([]);
+                    setAddedToCart(false);
                     setOrderPlaced(false);
                     setStep(1);
                   }}
@@ -1166,14 +1170,14 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
       )}
 
       {/* ── STEP 6: Checkout Details ── */}
-      {step === 6 && (
+      {(step === 6 || step === 9) && (
         <main className="container mx-auto px-4 py-8 max-w-5xl">
           <button
-            onClick={() => setStep(5)}
+            onClick={() => setStep(step===9 ? 8 : 5)}
             className="flex items-center gap-2 text-slate-400 hover:text-white text-sm mb-6 transition-colors group cursor-pointer"
           >
             <ArrowLeft size={16} className="group-hover:-translate-x-1 transition-transform" />
-            Back to Cart
+            {step===9 ? 'Back to Profile' : 'Back to Cart'}
           </button>
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
@@ -1211,7 +1215,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                         placeholder="+1 234 567 890"
                         value={deliveryAddress.phone}
                         onChange={(e) => setDeliveryAddress({...deliveryAddress, phone: e.target.value})}
-                        className="w-full bg-slate-900/50 border border-slate-700 rounded-xl px-4 py-3 outline-none focus:border-blue-500 transition-all text-white"
+                        className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 outline-none focus:border-blue-500 transition-all text-white"
                       />
                     </div>
                   </div>
@@ -1223,7 +1227,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                       placeholder="House No, Street Name"
                       value={deliveryAddress.addressLine1}
                       onChange={(e) => setDeliveryAddress({...deliveryAddress, addressLine1: e.target.value})}
-                      className="w-full bg-slate-900/50 border border-slate-700 rounded-xl px-4 py-3 outline-none focus:border-blue-500 transition-all text-white"
+                      className="w-full bg-slate-900 border border-slate-700 rounded-xl px-4 py-3 outline-none focus:border-blue-500 transition-all text-white"
                     />
                   </div>
 
@@ -1287,11 +1291,12 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
               </div>
 
               {/* Payment Method */}
-              <div className={`p-8 rounded-3xl border transition-colors duration-300 ${isDark ? 'glass border-slate-800' : 'bg-white shadow-xl border-gray-200'}`}>
+              {step===6 && <div className={`p-8 rounded-3xl border transition-colors duration-300 ${isDark ? 'glass border-slate-800' : 'bg-white shadow-xl border-gray-200'}`}>
                 <h3 className={`text-xl font-bold mb-6 flex items-center gap-2 ${isDark ? 'text-white' : 'text-slate-800'}`}>
                   <ShoppingCart size={20} className="text-blue-400" />
                   Payment Method
                 </h3>
+                <p className="text-sm mb-3">Demo checkout records your selection. No payment is collected or shipment arranged.</p>
                 <div className="space-y-3">
                   {[
                     { id: 'card', label: 'Credit / Debit Card', icon: '💳' },
@@ -1320,11 +1325,12 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                     </label>
                   ))}
                 </div>
-              </div>
+              </div>}
             </div>
 
             <div className="lg:col-span-4">
               <div className={`p-6 rounded-3xl border sticky top-24 transition-colors duration-300 ${isDark ? 'glass border-slate-800' : 'bg-white shadow-xl border-gray-200'}`}>
+                {step===6 && <>
                 <h3 className={`font-bold text-lg mb-6 ${isDark ? 'text-white' : 'text-slate-800'}`}>Order Summary</h3>
                 <div className="space-y-4 mb-6">
                   {cart.filter(item => selectedCartIds.includes(item.cartId)).map((item) => (
@@ -1365,19 +1371,29 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                     </span>
                   </div>
                 </div>
+                </>}
 
                 <button 
+                  disabled={loading || (step===6 && !cart.some(i=>selectedCartIds.includes(i.cartId)))}
                   onClick={async () => {
-                    if (!deliveryAddress.fullName || !deliveryAddress.phone || !deliveryAddress.addressLine1 || !deliveryAddress.city || !deliveryAddress.pincode) {
+                    if (['fullName','phone','addressLine1','city','pincode'].some(key=>!deliveryAddress[key]?.trim())) {
                       alert("Please fill in all required delivery details.");
+                      return;
+                    }
+
+                    try {
+                      localStorage.setItem(storageKey('saved_address'), JSON.stringify(deliveryAddress));
+                    } catch {
+                      alert('Browser storage full. Could not save the address.');
+                      return;
+                    }
+                    if(step===9){
+                      setStep(8);
                       return;
                     }
 
                     setLoading(true);
                     try {
-                      // Save address to localStorage for future use
-                      localStorage.setItem('saved_address', JSON.stringify(deliveryAddress));
-
                       // Create and save the order for Admin to see
                       const selectedItems = cart.filter(item => selectedCartIds.includes(item.cartId));
                       const totalPrice = selectedItems.reduce((total, item) => {
@@ -1386,7 +1402,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                       }, 0).toFixed(2);
 
                       const orderData = {
-                        id: `AR-${Math.floor(Math.random() * 1000000)}`,
+                        id: `AR-${crypto.randomUUID().slice(0, 13).toUpperCase()}`,
                         items: selectedItems,
                         address: deliveryAddress,
                         totalPrice: `$${totalPrice}`,
@@ -1395,35 +1411,27 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                       };
 
                       // 1. Call Backend to register order
-                      const response = await axios.post('http://127.0.0.1:8000/order', orderData);
+                      const response = await api.post('/order', orderData);
 
                       if (response.data.status === 'success' || response.data.status === 'partial_success') {
-                        // 2. Save to local storage only if backend acknowledged
-                        const newOrder = {
-                          ...orderData,
-                          timestamp: new Date().toISOString(),
-                          status: 'Processing'
-                        };
-
-                        const allOrders = JSON.parse(localStorage.getItem('all_orders') || '[]');
-                        allOrders.unshift(newOrder);
-                        localStorage.setItem('all_orders', JSON.stringify(allOrders));
-
-                        setOrderPlaced(true);
+                        setCart(prev=>prev.filter(item=>!selectedCartIds.includes(item.cartId)));
+                        setSelectedCartIds([]);
+                        setAddedToCart(false);
+                        setOrderPlaced({id:orderData.id,emailSent:response.data.emailSent});
                         setStep(5);
                       } else {
                         alert("Failed to process order. Please try again.");
                       }
                     } catch (error) {
                       console.error("Order failed:", error);
-                      alert("Server error. Please check if backend is running.");
+                      alert(error.response?.data?.detail || "Could not confirm checkout. Check order history before retrying.");
                     } finally {
                       setLoading(false);
                     }
                   }}
                   className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-4 rounded-2xl shadow-xl shadow-blue-600/20 transition-all transform hover:scale-[1.02] cursor-pointer"
                 >
-                  Place Order
+                  {step===9 ? 'Save Address' : loading ? 'Saving order…' : 'Place Order'}
                 </button>
               </div>
             </div>
@@ -1451,6 +1459,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
 
           <div className="space-y-6">
             {(() => {
+              if(historyError)return <p role="alert">{historyError}</p>;
               const allUserOrders = orders;
               const itemsPerPage = 5;
               const totalPages = Math.ceil(allUserOrders.length / itemsPerPage);
@@ -1479,7 +1488,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
                               {new Date(order.timestamp).toLocaleDateString()}
                             </span>
                           </div>
-                          <h4 className={`font-bold text-lg ${isDark ? 'text-white' : 'text-slate-800'}`}>{order.items?.length} Items • {order.totalPrice}</h4>
+                          <h4 className={`font-bold text-lg ${isDark ? 'text-white' : 'text-slate-800'}`}>{order.items?.length} {order.items?.length===1 ? "Item" : "Items"} • {order.totalPrice}</h4>
                         </div>
                         <div className={`px-4 py-2 rounded-xl text-xs font-bold uppercase tracking-widest ${
                           order.status === 'Processing' ? 'bg-blue-500/10 text-blue-400' : 
@@ -1645,7 +1654,7 @@ const TryOnApp = ({ user, onLogout, theme, setTheme, onNavigate }) => {
 
                   <div className="mt-10 pt-8 border-t border-slate-800/50">
                     <button 
-                      onClick={() => setStep(6)}
+                      onClick={() => setStep(9)}
                       className="w-full btn-primary py-4 rounded-2xl flex items-center justify-center gap-2 cursor-pointer"
                     >
                       Change Delivery Address
@@ -1725,6 +1734,8 @@ function App() {
   };
 
   const handleLogout = () => {
+    if(user?.token) storeClient(user.token).post('/logout').catch(()=>{});
+
     setUser(null);
     setCurrentPage('landing');
   };
@@ -1799,7 +1810,7 @@ function App() {
       )}
 
       {currentPage === 'admin-dashboard' && (
-        <AdminDashboard 
+        <AdminDashboard token={user.token}
           onLogout={handleLogout} 
           theme={theme} 
           setTheme={setTheme} 

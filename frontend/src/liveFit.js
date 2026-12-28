@@ -131,15 +131,35 @@ export function hemDrop(mask,width,height,center,rotation,lean,drop,span) {
   return extra;
 }
 
+// Share only decoded pixels. Each fit owns its geometry and pose state.
+// Uploaded textures can be collected when their selection is released.
+const uploads = new WeakMap(), catalog = new Map();
+const freshFit = item => ({...item, geometry:structuredClone(item.geometry)});
 export async function prepareGarment(source, category, signal, prepared) {
+  signal?.throwIfAborted();
   if (prepared) {
     if (prepared.image !== source || prepared.category !== category)
       throw Error('Garment selection changed. Reprocess the original image.');
-    return decodeGarment(prepared, category);
+    const hit=uploads.get(prepared);
+    const settings=JSON.stringify(prepared.geometry);
+    if(hit && hit.source===source && hit.settings===settings && hit.item.category===category)
+      return freshFit(hit.item);
+    const item=await decodeGarment(prepared, category);
+    signal?.throwIfAborted();
+    uploads.set(prepared,{source,settings,item});
+    return freshFit(item);
   }
   // Thumbnail requests can be cached without CORS headers. Use a distinct
   // resource key for the pixel-readable texture in Chromium.
-  const url = source.startsWith('http://127.0.0.1:8000/catalog/') ? source + '?texture=1' : source;
+  const builtIn=source.startsWith('http://127.0.0.1:8000/catalog/');
+  const key=category+' '+source;
+  if(builtIn && catalog.has(key)){
+    const hit=catalog.get(key);
+    catalog.delete(key);
+    catalog.set(key,hit);
+    return freshFit(hit);
+  }
+  const url = builtIn ? source + '?texture=1' : source;
   const photo = await fetch(url, { signal, cache: 'no-store' });
   if (!photo.ok) throw new Error('Garment unavailable');
   const response = await fetch('http://127.0.0.1:8000/live-garment?category=' + encodeURIComponent(category), {
@@ -147,7 +167,12 @@ export async function prepareGarment(source, category, signal, prepared) {
     body: await photo.arrayBuffer(),
   });
   if (!response.ok) throw new Error('Could not isolate garment');
-  return decodeGarment(await response.json(), category);
+  const item=await decodeGarment(await response.json(), category);
+  signal?.throwIfAborted();
+  if(!builtIn)return item;
+  catalog.set(key,item);
+  if(catalog.size>8)catalog.delete(catalog.keys().next().value);
+  return freshFit(item);
 }
 
 async function decodeGarment({ image, geometry: original }, category) {
@@ -305,6 +330,7 @@ export function poseReady(points, width, height, category, history, mask) {
     history.locked = false;
     history.count = 0;
     history.span = null;
+    history.tilt = null;
     history.fit = null;
     history.arms = {};
     history.contours = null;
@@ -312,6 +338,7 @@ export function poseReady(points, width, height, category, history, mask) {
     history.waist = null;
     history.nearArm = null;
     history.hem = 0;
+    history.maxi = null;
     history.lower=null;
     history.pantWidths=null;
     return false;
@@ -415,6 +442,9 @@ export function dressProfile(bounds,w,waist){
 
 // All coordinates below are in the mirrored camera's native pixels.
 export function liveFit(points, width, height, item, size, history = {}) {
+  const maxi = history.maxi;
+  if (maxi && (maxi.item !== item || maxi.width !== width || maxi.height !== height || !points))
+    history.maxi = null;
   if (!points || !item) return null;
   const point = (i, min = .35) => {
     const p = points[i];
@@ -449,7 +479,14 @@ export function liveFit(points, width, height, item, size, history = {}) {
     history.span = span;
     history.width = width;
   }
-  const angle = clamp(Math.atan2(r[1] - l[1], r[0] - l[0]), -.56, .56);
+  let angle = clamp(Math.atan2(r[1] - l[1], r[0] - l[0]), -.56, .56);
+  // Filter small shoulder errors without delaying the elbow or wrist paths.
+  const prev = history.tilt;
+  if (!bottom && !dress && prev?.width === width && prev.height === height) {
+    const delta = angle - prev.angle;
+    angle = prev.angle + delta * clamp(.18 + 4 * Math.abs(delta), .18, 1);
+  }
+  history.tilt = bottom || dress ? null : {angle,width,height};
   const x = (a[0] + b[0]) / 2, y = (a[1] + b[1]) / 2;
   const midY = i => {
     const p = point(i, .25), q = point(i + 1, .25);
@@ -458,14 +495,19 @@ export function liveFit(points, width, height, item, size, history = {}) {
   const g = item.geometry, { width: w, height: h } = item.texture;
   const grade = grades[size] ?? 1;
   const panel = bottom ? g.waist_w : g.bodice || g.armpit_r[0] - g.armpit_l[0];
-  const seam = !bottom && (!dress || item.sleeves) && g.seam_y != null;
+  const tank = !bottom && !dress && g.sleeveless && !g.singleShoulder;
+  const seam = !bottom && !tank && (!dress || item.sleeves) && g.seam_y != null;
   // A low neckline lies below the strap tips. Attaching the neckline to
   // shoulder height sends the straps into the head on long dresses.
-  const strapTop=dress && !item.sleeves ? Math.min(g.collar[1],.02*h) : null;
+  const strapTop=(dress || tank) && !item.sleeves ? Math.min(g.collar[1],.02*h) : null;
   const anchor = bottom ? [g.waist_cx, g.waist_l[1]] : [g.collar[0], seam ? g.seam_y : strapTop ?? g.collar[1]];
   let destY = y - span * (seam ? (g.long_sleeves ? .207 : .132) : .1);
   let sx = span * (dress && g.bodice ? .86 : 1.24) /
     Math.max(10, dress && !g.bodice ? g.shoulder_span : panel, w * .32);
+  if(tank){
+    sx=1.12*span/w;
+    anchor[0]=w*.5;
+  }
   if(!bottom && !dress && g.singleShoulder){
     // Preserve the original alpha silhouette, including the hanging tie.
     // Place the knot on the shoulder line, not the midpoint of the neckline.
@@ -491,10 +533,22 @@ export function liveFit(points, width, height, item, size, history = {}) {
     if (hips > y + span * .65) {
       const fullLength = g.fullLength || ['inv-dress-evening','inv-dress-boho'].includes(g.style);
       const ankle = midY(27);
-      const drop = fullLength && ankle > (knees || hips) ? ankle-destY :
-        knees > hips ? (knees - y + span * .1) * 1.08 : (hips - y) * 2.1;
+      const fallback = knees > hips ? (knees - y + span * .1) * 1.08 : (hips - y) * 2.1;
+      let drop = fallback;
+      if (!fullLength) history.maxi = null;
+      else if (ankle > (knees || hips)) {
+        drop = ankle - destY;
+        history.maxi = {item,width,height,ratio:clamp(drop/span,1.5,6),missed:0};
+      } else if (history.maxi) {
+        // Hold six pose samples, then blend to the current knee estimate.
+        // Store ungraded length so motion and size changes still apply.
+        const held = history.maxi;
+        const weight = clamp((18 - ++held.missed) / 12, 0, 1);
+        drop += weight * (held.ratio * span - fallback);
+        if (!weight) history.maxi = null;
+      }
       sy = clamp(drop,1.5*span,6*span) / Math.max(10,h-anchor[1]);
-    }
+    } else history.maxi = null;
   }
   // Only observed forearms may occlude the shirt front. Predicted extensions
   // still cover the outer silhouette during brief tracking dropouts.
@@ -735,6 +789,7 @@ export function liveFit(points, width, height, item, size, history = {}) {
     torsoWidths: [torso(.52,-1),torso(1.15,-1),torso(.52,1),torso(1.15,1)],
     leftLeg,rightLeg,leftRadii:radii(l,leftLeg,-1),rightRadii:radii(r,rightLeg,1),
     pantRows:g.pantRows || [0,1,.3], isDress: dress ? 1 : 0, dressWidths, dressShape,
+    preserveNeck: g.model_worn && !dress && !bottom ? 1 : 0,
     shortCuff: g.shortCuff && !g.long_sleeves ? clamp(g.sleeve_end*1.9,.43,.72) : 0,
     shortSleeves: g.long_sleeves ? 0 : 1, halfPanel: panel * sx * grade / 2,
     jaw: bottom ? -height : seam && !g.long_sleeves ? Math.max(jaw, y-.075*span) : jaw,
@@ -784,7 +839,7 @@ uniform vec4 armWidths, leftLeg, rightLeg;
 uniform vec4 leftRadii,rightRadii;
 uniform vec3 pantRows;
 uniform float hemInset;
-uniform float isDress, shortCuff;
+uniform float isDress, shortCuff, preserveNeck;
 uniform vec4 dressWidths, dressShape;
 uniform vec4 torsoWidths;
 uniform float imageAspect, span, jaw, faceX, halfPanel, shortSleeves, hasSleeves, grade;
@@ -989,7 +1044,12 @@ vec4 sleeve(vec2 p, vec2 start, vec4 arm, float side, float panelAlpha, out floa
   float across = dot(delta, vec2(direction.y, -direction.x)) / radius;
   vec2 coord = vec2(side*.5 + .25 + .246*clamp(across,-1.,1.), 1.-clamp((along+.22)/(end+.22),.002,.998));
   vec4 color = texture2D(sleeves, coord);
-  if (color.a < .8) color = texture2D(sleeves,vec2(side*.5+.25,coord.y));
+  // Sample an inner strip instead of smearing one texel across a moving cuff.
+  if (color.a < .8) {
+    vec4 inner = texture2D(sleeves,vec2(side*.5+.25+.105*across,coord.y));
+    if (inner.a < .8) inner = texture2D(sleeves,vec2(side*.5+.25,coord.y));
+    color = mix(inner,color,smoothstep(.28,.8,color.a));
+  }
   float shade = 1.03 - .17*across*across - .055*delta.y/radius;
   return vec4(color.rgb * shade, alpha * color.a);
 }
@@ -1098,7 +1158,10 @@ void main() {
         // gap here would pull the hanging sleeve back onto the torso.
         float torsoU=halfPanel/extent.x;
         float bound=torsoU*mix(1.34,.94,smoothstep(.30,.38,uv.y));
-        float excess=max(0.,abs(uv.x-anchor.x)-bound);
+        // Ease into the side limit without repeating a column of embroidery.
+        float margin=.18*bound;
+        float outer=max(0.,abs(uv.x-anchor.x)-bound+margin);
+        float excess=outer*outer/max(.0001,outer+margin);
         uv.x-=sign(uv.x-anchor.x)*excess*(1.-smoothstep(.54,.68,uv.y));
       }
     }
@@ -1253,7 +1316,8 @@ void main() {
     float core = (1.-smoothstep(.96,1.,abs(q.x)/halfPanel)) *
       max(1.-smoothstep(.33,.48,abs(q.x)/span),smoothstep(.06,.42,person));
     if (core > fabric.a && uv.y > .13 && uv.y < .83 && abs(q.x) > .18*span) {
-      vec4 inside = texture2D(garment,vec2(anchor.x + sign(q.x)*.52*halfPanel/extent.x,1.-uv.y));
+      float inset = .43+.32*smoothstep(.26,1.,abs(q.x)/halfPanel);
+      vec4 inside = texture2D(garment,vec2(anchor.x + sign(q.x)*inset*halfPanel/extent.x,1.-uv.y));
       fabric.rgb = mix(inside.rgb,fabric.rgb,fabric.a);
       fabric.a = max(fabric.a,core*inside.a);
     }
@@ -1314,9 +1378,10 @@ void main() {
     float aboveSeam = texture2D(silhouette,pos+vec2(0.,inward.y)).g;
     float evidence = max(parts.g*smoothstep(.015,.14,parts.r),
                          max(adjacent,aboveSeam)*smoothstep(.24,.64,parts.r));
-    float lateral = clamp(abs(q.x)/halfPanel,.36,.79);
+    float lateral = .45+.34*smoothstep(.18,.84,abs(q.x)/span);
+    float patchY = mix(.18,.43,longPanel)+.21*smoothstep(-.25,.60,q.y/span);
     vec4 panel = texture2D(garment,vec2(anchor.x+sign(q.x)*lateral*halfPanel/extent.x,
-                                       1.-clamp(uv.y,mix(.18,.43,longPanel),.46)));
+                                       1.-patchY));
     float patchAlpha = shoulder * smoothstep(.14,.75,evidence) * panel.a *
       (1.-smoothstep(.18,.48,parts.b)) * smoothstep(-.22,-.13,q.y/span) *
       (1.-smoothstep(.38,.54,q.y/span));
@@ -1327,9 +1392,11 @@ void main() {
   }
   // Restrict seam extension to visible clothing close to the fitted panel.
   if (hasSleeves > .5 && partsReady > .5 && parts.g > .05 && fabric.a < .99 &&
-      uv.y > .14 && uv.y < .96 && isDress < .5) {
+      uv.y > .14 && uv.y < .96 && isDress < .5 && abs(q.x) > .62*halfPanel) {
     float edge = 1.-smoothstep(.035,.095,(abs(q.x)-halfPanel)/span);
-    vec4 seam = texture2D(garment,vec2(anchor.x+sign(q.x)*.77*halfPanel/extent.x,1.-clamp(uv.y,.43*longPanel,.91)));
+    float seamX = .59+.22*smoothstep(.62,1.2,abs(q.x)/halfPanel);
+    vec4 seam = texture2D(garment,vec2(anchor.x+sign(q.x)*seamX*halfPanel/extent.x,
+                                      1.-mix(uv.y,.37+.58*uv.y,longPanel)));
     float fill = edge * seam.a * parts.g * smoothstep(.12,.55,parts.r);
     float added = fill*(1.-fabric.a);
     fabric.rgb = mix(fabric.rgb,seam.rgb,added/max(.0001,fabric.a+added));
@@ -1354,8 +1421,10 @@ void main() {
     collarRepair = white * smoothstep(.22,.62,parts.r) * throat *
       (1.-smoothstep(1.18,1.52,abs(distanceX)));
     collarCoverage = max(collarCoverage,collarRepair);
-    if (fabric.a < .98 && collarCoverage > 0.) {
-      vec4 collar = texture2D(garment,vec2(uv.x,1.-max(uv.y,.23)));
+    // A real opening left by removing the source model must stay transparent.
+    if (fabric.a < .98 && collarCoverage > 0. &&
+        (preserveNeck < .5 || abs(q.x) > .18*span)) {
+      vec4 collar = texture2D(garment,vec2(uv.x,1.-max(uv.y,.21+.45*uv.y)));
       fabric.rgb = mix(collar.rgb, fabric.rgb, fabric.a);
       fabric.a = max(fabric.a,collarCoverage*collar.a);
     }

@@ -1,6 +1,6 @@
 import {bottomAlignment,trackBottom,lowerBodyPose,canHoldBottom} from '../bottomFit';
 import { createOverlay, liveFit, poseReady, prepareGarment } from '../liveFit';
-import {fitOutfitBottom} from '../outfit';
+import {fitOutfitBottom,outfitAlignment} from '../outfit';
 import AiPhoto from './AiPhoto';
 import { drawHands } from '../handMatte';
 import { newCheck, countFit } from '../motionCheck';
@@ -595,6 +595,11 @@ const SmartMirrorWebcam = ({
         if(!lower.visibleLegs || !lower.framed) misalignmentReason='Show your waist and both knees';
         else if(!lower.centered) misalignmentReason='Center your hips';
         else if(!lower.level) misalignmentReason='Level your hips';
+      } else if (outfit.current) {
+        const alignment=outfitAlignment(landmarks);
+        hasPerson=!!(mls && mrs);
+        isPersonInSection=alignment.ready;
+        misalignmentReason=alignment.tip;
       } else if (isDress) {
         if (mls && mrs && mlh && mrh && mls.visibility > 0.35 && mrs.visibility > 0.35) {
           hasPerson = true;
@@ -686,7 +691,7 @@ const SmartMirrorWebcam = ({
     }
 
     // Keep alignment guides off the garment while tracking.
-    if (!fit) drawDottedSilhouette(ctx, vw, vh, cat, isPersonInSection, hasPerson, misalignmentReason);
+    if (!fit) drawDottedSilhouette(ctx, vw, vh, outfit.current ? 'Dresses' : cat, isPersonInSection, hasPerson, misalignmentReason);
 
     // Update local state ONLY when actual alignment changes
     if (isPersonInSection !== personInSectionRef.current) {
@@ -972,10 +977,12 @@ const SmartMirrorWebcam = ({
     };
   }, []);
 
+  // Keep the hem and cuffs visible for full-body previews.
+  const captureBelow = category === 'Bottoms' || category === 'Dresses' || Boolean(pairImage);
   const captureBar=(
     <>
       {motionStart === null && onTryOnTrigger && !loading && !error && (
-        <div className={category==='Bottoms'
+        <div className={captureBelow
           ? 'flex min-h-12 items-center justify-center px-4'
           : 'absolute bottom-4 left-0 right-0 flex justify-center z-10 pointer-events-auto px-4'}>
           {personInSectionState ? (
@@ -988,7 +995,7 @@ const SmartMirrorWebcam = ({
               <Sparkles size={18} className="text-yellow-300" />
               <span>Capture {garmentName} ({selectedSize})</span>
             </button>
-          ) : tracking && category!=="Bottoms" ? null : (
+          ) : tracking && !captureBelow ? null : (
             <div className="px-4 py-2.5 rounded-2xl bg-slate-950/85 backdrop-blur-md border border-amber-500/30 text-amber-300 font-bold text-xs flex items-center gap-2 shadow-2xl">
               <Lock size={14} className="text-amber-400 shrink-0" />
               <span className="truncate max-w-xs sm:max-w-md">{guidanceTip}</span>
@@ -1051,7 +1058,7 @@ const SmartMirrorWebcam = ({
         </div>
       )}
 
-      {category!=='Bottoms' && captureBar}
+      {!captureBelow && captureBar}
 
       {/* Loading Overlay */}
       {loading && (
@@ -1079,7 +1086,7 @@ const SmartMirrorWebcam = ({
         </div>
       )}
     </div>
-    {category==='Bottoms' && captureBar}
+    {captureBelow && captureBar}
     <details className="text-xs p-2 bg-slate-950 text-white rounded-lg">
       <summary className="cursor-pointer">Live diagnostics</summary>
       <label>Layer <select value={layer} disabled={motionStart!==null} className="bg-slate-800 p-1" onChange={event=>{

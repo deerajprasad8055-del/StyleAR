@@ -1,11 +1,13 @@
 import {bottomAlignment} from '../bottomFit';
+import {outfitAlignment} from '../outfit';
 import React, { useEffect, useState, useRef } from 'react';
 import { Check, X, ShieldAlert, Sparkles, Lock, ShieldCheck } from 'lucide-react';
 
 const PoseGuidance = ({ poseLandmarks, poseStatus, onReadyStateChange, category = 'Tops' }) => {
   const prevReadyRef = useRef(null);
   const isBottom = category === 'Bottoms';
-  const isDress = category === 'Dresses';
+  const paired = category === 'Outfit';
+  const isDress = category === 'Dresses' || paired;
 
   const [checks, setChecks] = useState({
     visible: false,
@@ -43,6 +45,14 @@ const PoseGuidance = ({ poseLandmarks, poseStatus, onReadyStateChange, category 
         setGuidanceMsg('Stand inside the dotted human body silhouette to unlock try-on.');
       }
       notifyReadyState(false);
+      return;
+    }
+
+    if (paired) {
+      const {checks,tip,ready}=outfitAlignment(poseLandmarks);
+      setChecks(checks);
+      setGuidanceMsg(tip || 'Whole outfit aligned. Capture is ready.');
+      notifyReadyState(ready);
       return;
     }
 
@@ -189,7 +199,7 @@ const PoseGuidance = ({ poseLandmarks, poseStatus, onReadyStateChange, category 
       notifyReadyState(isReady);
     }
 
-  }, [poseLandmarks, poseStatus, onReadyStateChange, isBottom, isDress]);
+  }, [poseLandmarks, poseStatus, onReadyStateChange, isBottom, isDress, paired]);
 
   const checkList = isBottom
     ? [

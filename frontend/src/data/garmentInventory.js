@@ -366,8 +366,8 @@ export const INVENTORY_ITEMS = [
   }
 ];
 
-export const getGarmentVariant = (garmentId, colorName, size) => {
-  const item = INVENTORY_ITEMS.find((g) => g.id === garmentId) || INVENTORY_ITEMS[0];
+export const getGarmentVariant = (garmentId, colorName, size, catalog = INVENTORY_ITEMS) => {
+  const item = catalog.find((g) => g.id === garmentId) || INVENTORY_ITEMS[0];
   const color = item.colors.find((c) => c.name === colorName) || item.colors[0];
   const stock = color.stock[size] ?? 5;
   const specs = SIZE_CHART_SPECS[item.category]?.[size] || SIZE_CHART_SPECS.Tops[size];

@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { Mail, Lock, LogIn, ArrowLeft, UserCircle, AlertCircle, Sun, Moon } from 'lucide-react';
 import axios from 'axios';
+import {storeURL} from '../store';
 import Footer from '../components/Footer';
 
 const LoginPage = ({ onLogin, onBack, onSwitchToRegister, onForgotPassword, theme, setTheme }) => {
@@ -16,7 +17,7 @@ const LoginPage = ({ onLogin, onBack, onSwitchToRegister, onForgotPassword, them
     setLoading(true);
 
     try {
-      const response = await axios.post('http://127.0.0.1:8000/login', { email, password });
+      const response = await axios.post(storeURL + '/login', { email, password });
       
       if (response.data.status === 'success') {
         onLogin(response.data.user);

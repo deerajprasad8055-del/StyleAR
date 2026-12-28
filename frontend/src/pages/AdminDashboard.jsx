@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import axios from 'axios';
+import {storeClient} from '../store';
 import {
   LayoutDashboard,
   PlusCircle,
@@ -9,8 +9,6 @@ import {
   TrendingUp,
   Users,
   Search,
-  MoreVertical,
-  ChevronRight,
   Filter,
   Trash2,
   ImageOff,
@@ -18,52 +16,49 @@ import {
   Moon
 } from 'lucide-react';
 
-const AdminDashboard = ({ onLogout, theme: propTheme, setTheme: propSetTheme }) => {
+const AdminDashboard = ({ token, onLogout, theme: propTheme, setTheme: propSetTheme }) => {
   const [activeTab, setActiveTab] = useState('dashboard');
   const [localTheme, setLocalTheme] = useState(() => localStorage.getItem('theme') || 'light');
   const theme = propTheme || localTheme;
   const setTheme = propSetTheme || setLocalTheme;
   const isDark = theme === 'dark';
-  const [stats, setStats] = useState([
-    { label: 'Total Sales', value: '$0.00', icon: <TrendingUp size={20} className="text-green-500" />, change: '0%' },
-    { label: 'Active Orders', value: '0', icon: <ShoppingCart size={20} className="text-blue-500" />, change: '0%' },
-    { label: 'Total Products', value: '0', icon: <Package size={20} className="text-purple-500" />, change: 'Updated' },
-    { label: 'Customers', value: '0', icon: <Users size={20} className="text-amber-500" />, change: '0%' },
-  ]);
+  const api=React.useMemo(()=>storeClient(token),[token]);
+  const [orders,setOrders]=useState([]);
+  const [garments,setGarments]=useState(()=>JSON.parse(localStorage.getItem('admin_garments') || '[]'));
+  const [error,setError]=useState('');
+  const [query,setQuery]=useState('');
+  const [refresh,setRefresh]=useState(0);
+  const reload=()=>{
+    setGarments(JSON.parse(localStorage.getItem('admin_garments') || '[]'));
+    setRefresh(n=>n+1);
+  };
+  useEffect(()=>{
+    let active=true;
 
-  useEffect(() => {
-    const fetchData = async () => {
-      try {
-        const garments = JSON.parse(localStorage.getItem('admin_garments') || '[]');
-        const response = await axios.get('http://127.0.0.1:8000/admin/orders');
-        const orders = (response.data.orders || []).map(o => ({
-          ...o,
-          items: typeof o.items === 'string' ? JSON.parse(o.items) : o.items,
-          address: typeof o.address === 'string' ? JSON.parse(o.address) : o.address
-        }));
-
-        const totalSales = orders.reduce((sum, order) => {
-          const priceStr = (order.total_price || order.totalPrice || '$0').replace('$', '');
-          const price = parseFloat(priceStr);
-          return sum + (isNaN(price) ? 0 : price);
-        }, 0).toFixed(2);
-
-        const uniqueCustomers = new Set(orders.map(o => o.customer_email || o.customerEmail)).size;
-
-        setStats([
-          { label: 'Total Sales', value: `$${totalSales}`, icon: <TrendingUp size={20} className="text-green-500" />, change: orders.length > 0 ? '+100%' : '0%' },
-          { label: 'Active Orders', value: orders.length.toString(), icon: <ShoppingCart size={20} className="text-blue-500" />, change: orders.length > 0 ? 'Live' : '0%' },
-          { label: 'Total Products', value: garments.length.toString(), icon: <Package size={20} className="text-purple-500" />, change: 'Updated' },
-          { label: 'Customers', value: uniqueCustomers.toString(), icon: <Users size={20} className="text-amber-500" />, change: uniqueCustomers > 0 ? 'Live' : '0%' },
-        ]);
-      } catch (err) {
-        console.error("Dashboard data fetch failed:", err);
-      }
-    };
-
-    fetchData();
-  }, [activeTab]);
-
+    api.get('/admin/orders').then(({data})=>{
+      if(!active)return;
+      setError('');
+      setOrders(data.orders.map(o=>({
+        ...o,
+        items:typeof o.items==='string' ? JSON.parse(o.items) : o.items,
+        address:typeof o.address==='string' ? JSON.parse(o.address) : o.address,
+      })));
+    }).catch(err=>{
+      if(active)setError(err.response?.data?.detail || 'Could not load orders. Retry refresh.');
+    });
+    return ()=>{active=false;};
+  },[api,activeTab,refresh]);
+  const total=orders.reduce((sum,o)=>sum+(Number(o.totalPrice?.replace('$','')) || 0),0);
+  const stats=[
+    {label:'Order value',value:'$'+total.toFixed(2),icon:<TrendingUp size={20}/>},
+    {label:'Active Orders',value:orders.filter(o=>o.status!=='Delivered').length,icon:<ShoppingCart size={20}/>},
+    {label:'Published Products',value:garments.length,icon:<Package size={20}/>},
+    {label:'Customers',value:new Set(orders.map(o=>o.customerEmail)).size,icon:<Users size={20}/>},
+  ];
+  const search=query.trim().toLowerCase();
+  const matches=(...values)=>values.join(' ').toLowerCase().includes(search);
+  const filteredOrders=orders.filter(o=>matches(o.id,o.customerEmail,o.address?.fullName,o.status,...o.items.map(i=>i.name)));
+  const filteredGarments=garments.filter(g=>matches(g.name,g.category,g.description));
   return (
     <div className={`min-h-screen flex transition-colors duration-300 ${isDark ? 'bg-[#0f172a] text-slate-200' : 'bg-gray-100 text-slate-800'}`}>
       {/* Sidebar */}
@@ -78,10 +73,10 @@ const AdminDashboard = ({ onLogout, theme: propTheme, setTheme: propSetTheme }) 
         </div>
 
         <nav className="flex-1 p-4 space-y-2 mt-4">
-          <SidebarLink icon={<LayoutDashboard size={20} />} label="Dashboard" active={activeTab === 'dashboard'} onClick={() => setActiveTab('dashboard')} isDark={isDark} />
-          <SidebarLink icon={<PlusCircle size={20} />} label="Clothes Management" active={activeTab === 'add'} onClick={() => setActiveTab('add')} isDark={isDark} />
-          <SidebarLink icon={<Package size={20} />} label="Inventory" active={activeTab === 'inventory'} onClick={() => setActiveTab('inventory')} isDark={isDark} />
-          <SidebarLink icon={<ShoppingCart size={20} />} label="Orders" active={activeTab === 'orders'} onClick={() => setActiveTab('orders')} isDark={isDark} />
+          <SidebarLink icon={<LayoutDashboard size={20} />} label="Dashboard" active={activeTab === 'dashboard'} onClick={() => {setQuery('');setActiveTab('dashboard')}} isDark={isDark} />
+          <SidebarLink icon={<PlusCircle size={20} />} label="Clothes Management" active={activeTab === 'add'} onClick={() => {setQuery('');setActiveTab('add')}} isDark={isDark} />
+          <SidebarLink icon={<Package size={20} />} label="Inventory" active={activeTab === 'inventory'} onClick={() => {setQuery('');setActiveTab('inventory')}} isDark={isDark} />
+          <SidebarLink icon={<ShoppingCart size={20} />} label="Orders" active={activeTab === 'orders'} onClick={() => {setQuery('');setActiveTab('orders')}} isDark={isDark} />
         </nav>
 
         <div className={`p-4 border-t ${isDark ? 'border-slate-800' : 'border-gray-200'}`}>
@@ -99,16 +94,17 @@ const AdminDashboard = ({ onLogout, theme: propTheme, setTheme: propSetTheme }) 
       <main className="flex-1 overflow-y-auto">
         {/* Header */}
         <header className={`h-20 border-b px-8 flex items-center justify-between sticky top-0 z-30 backdrop-blur-md transition-colors duration-300 ${isDark ? 'border-slate-800 bg-slate-900/20' : 'border-gray-200 bg-white/80'}`}>
-          <h2 className={`text-2xl font-bold capitalize ${isDark ? 'text-white' : 'text-slate-800'}`}>{activeTab.replace('-', ' ')}</h2>
+          <h2 className={`text-2xl font-bold capitalize ${isDark ? 'text-white' : 'text-slate-800'}`}>{activeTab==='add' ? 'Clothes Management' : activeTab}</h2>
           <div className="flex items-center gap-4">
-            <div className="relative hidden md:block">
+            <button onClick={reload} className="text-sm font-semibold text-purple-500">Refresh</button>
+            {['orders','inventory'].includes(activeTab) && <div className="relative">
               <Search className={`absolute left-3 top-1/2 -translate-y-1/2 ${isDark ? 'text-slate-500' : 'text-slate-400'}`} size={16} />
               <input
                 type="text"
-                placeholder="Search..."
+                value={query} onChange={e=>setQuery(e.target.value)} placeholder={activeTab==='orders' ? 'Search orders' : 'Search inventory'}
                 className={`border rounded-full py-2 pl-10 pr-4 text-sm outline-none transition-all w-64 ${isDark ? 'bg-slate-800/50 border-slate-700 focus:border-purple-500 text-white' : 'bg-gray-100 border-gray-300 focus:border-purple-400 text-slate-800'}`}
               />
-            </div>
+            </div>}
             {/* Theme Toggle */}
             <button
               onClick={() => setTheme(isDark ? 'light' : 'dark')}
@@ -132,9 +128,6 @@ const AdminDashboard = ({ onLogout, theme: propTheme, setTheme: propSetTheme }) 
                   <div className={`p-3 rounded-2xl ${isDark ? 'bg-slate-800/50' : 'bg-purple-50'}`}>
                     {stat.icon}
                   </div>
-                  <span className="text-xs font-medium text-green-500 px-2 py-1 rounded-full bg-green-500/10">
-                    {stat.change}
-                  </span>
                 </div>
                 <h3 className={`text-sm font-medium mb-1 ${isDark ? 'text-slate-400' : 'text-slate-500'}`}>{stat.label}</h3>
                 <p className={`text-2xl font-bold ${isDark ? 'text-white' : 'text-slate-800'}`}>{stat.value}</p>
@@ -142,12 +135,12 @@ const AdminDashboard = ({ onLogout, theme: propTheme, setTheme: propSetTheme }) 
             ))}
           </div>
 
-          {/* Dynamic Content Based on Tab */}
+          {error && <p role="alert">{error}</p>}
           <div className={`rounded-[32px] overflow-hidden border ${isDark ? 'glass border-slate-800' : 'bg-white border-gray-200 shadow-sm'}`}>
-            {activeTab === 'dashboard' && <DashboardHome stats={stats} isDark={isDark} />}
-            {activeTab === 'inventory' && <InventoryTable isDark={isDark} />}
-            {activeTab === 'add' && <AddClothesForm isDark={isDark} />}
-            {activeTab === 'orders' && <OrdersList isDark={isDark} />}
+            {activeTab === 'dashboard' && <DashboardHome orders={orders} garments={garments} />}
+            {activeTab === 'inventory' && <InventoryTable searching={!!search} garments={filteredGarments} reload={reload} isDark={isDark} />}
+            {activeTab === 'add' && <AddClothesForm reload={reload} isDark={isDark} />}
+            {activeTab === 'orders' && <OrdersList searching={!!search} key={search} api={api} orders={filteredOrders} setOrders={setOrders} isDark={isDark} />}
           </div>
         </div>
       </main>
@@ -155,28 +148,7 @@ const AdminDashboard = ({ onLogout, theme: propTheme, setTheme: propSetTheme }) 
   );
 };
 
-const DashboardHome = ({ stats }) => {
-  const [garments, setGarments] = React.useState([]);
-  const [orders, setOrders] = React.useState([]);
-
-  useEffect(() => {
-    const fetchHomeData = async () => {
-      try {
-        setGarments(JSON.parse(localStorage.getItem('admin_garments') || '[]'));
-        const response = await axios.get('http://127.0.0.1:8000/admin/orders');
-        const parsedOrders = (response.data.orders || []).map(o => ({
-          ...o,
-          items: typeof o.items === 'string' ? JSON.parse(o.items) : o.items,
-          address: typeof o.address === 'string' ? JSON.parse(o.address) : o.address
-        }));
-        setOrders(parsedOrders);
-      } catch (err) {
-        console.error("Home data fetch failed:", err);
-      }
-    };
-    fetchHomeData();
-  }, []);
-
+const DashboardHome = ({ orders, garments }) => {
   // Calculate Category Distribution for Pie Chart
   const categoryData = garments.reduce((acc, g) => {
     const cat = g.category || 'Tops';
@@ -184,7 +156,7 @@ const DashboardHome = ({ stats }) => {
     return acc;
   }, {});
 
-  const totalGarments = garments.length || 1;
+  const totalGarments = garments.length;
   const categories = Object.entries(categoryData);
   const colors = ['#a855f7', '#3b82f6', '#f59e0b', '#10b981', '#ef4444'];
 
@@ -206,7 +178,7 @@ const DashboardHome = ({ stats }) => {
         <div className="w-16 h-16 bg-purple-600/20 rounded-full flex items-center justify-center mx-auto mb-4">
           <TrendingUp size={32} className="text-purple-400" />
         </div>
-        <h3 className="text-2xl font-bold text-white mb-1">Welcome back, Admin</h3>
+        <h3 className="text-2xl font-bold mb-1">Welcome back, Admin</h3>
         <p className="text-slate-400 text-sm">Here is what's happening with your store today.</p>
       </div>
 
@@ -243,7 +215,7 @@ const DashboardHome = ({ stats }) => {
               )}
             </svg>
             <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className="text-2xl font-bold text-white">{garments.length}</span>
+              <span className="text-2xl font-bold">{garments.length}</span>
               <span className="text-[10px] text-slate-500 font-bold uppercase">Items</span>
             </div>
           </div>
@@ -252,7 +224,7 @@ const DashboardHome = ({ stats }) => {
               <div key={cat} className="flex items-center gap-2">
                 <div className="w-2 h-2 rounded-full" style={{ backgroundColor: colors[i % colors.length] }}></div>
                 <span className="text-xs text-slate-400 truncate">{cat}</span>
-                <span className="ml-auto text-xs font-bold text-white">{count}</span>
+                <span className="ml-auto text-xs font-bold">{count}</span>
               </div>
             ))}
           </div>
@@ -260,9 +232,9 @@ const DashboardHome = ({ stats }) => {
 
         {/* Bar Chart: Sales Performance */}
         <div className="bg-slate-800/20 border border-slate-700/50 rounded-[32px] p-8">
-          <h4 className="text-sm font-bold text-slate-400 uppercase tracking-widest mb-8">Revenue by Category</h4>
+          <h4 className="text-sm font-bold text-slate-400 uppercase tracking-widest mb-8">Order value by category</h4>
           <div className="h-64 flex items-end gap-4 px-4 pb-4 border-b border-l border-slate-800/50">
-            {categories.map(([cat, count], i) => {
+            {Object.keys(salesByCategory).map(cat => {
               const sales = salesByCategory[cat] || 0;
               const barHeight = (sales / maxSales) * 100;
               return (
@@ -280,21 +252,12 @@ const DashboardHome = ({ stats }) => {
                 </div>
               );
             })}
-            {categories.length === 0 && <p className="w-full text-center text-slate-600 text-xs italic mb-20">No sales data yet</p>}
+            {!Object.keys(salesByCategory).length && <p className="w-full text-center text-slate-600 text-xs italic mb-20">No sales data yet</p>}
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 max-w-2xl mx-auto">
-        <div className="p-5 bg-slate-800/40 border border-slate-700/50 rounded-2xl flex justify-between items-center">
-          <p className="text-[10px] uppercase font-bold text-slate-500 tracking-widest">Total Revenue</p>
-          <p className="text-xl font-bold text-white">{stats[0].value}</p>
-        </div>
-        <div className="p-5 bg-slate-800/40 border border-slate-700/50 rounded-2xl flex justify-between items-center">
-          <p className="text-[10px] uppercase font-bold text-slate-500 tracking-widest">Total Customers</p>
-          <p className="text-xl font-bold text-white">{stats[3].value}</p>
-        </div>
-      </div>
+
     </div>
   );
 };
@@ -312,27 +275,12 @@ const SidebarLink = ({ icon, label, active, onClick }) => (
   </button>
 );
 
-const InventoryTable = ({ isDark }) => {
-  const [garments, setGarments] = useState([]);
-
-  const loadGarments = () => {
-    try {
-      const stored = JSON.parse(localStorage.getItem('admin_garments') || '[]');
-      setGarments(stored);
-    } catch {
-      setGarments([]);
-    }
-  };
-
-  React.useEffect(() => {
-    loadGarments();
-  }, []);
-
+const InventoryTable = ({ isDark, garments, reload, searching }) => {
   const handleDelete = (id) => {
     if (!window.confirm('Delete this garment? It will also be removed from the customer view.')) return;
-    const updated = garments.filter((g) => g.id !== id);
+    const updated = JSON.parse(localStorage.getItem('admin_garments') || '[]').filter((g) => g.id !== id);
     localStorage.setItem('admin_garments', JSON.stringify(updated));
-    setGarments(updated);
+    reload();
   };
 
   return (
@@ -343,7 +291,7 @@ const InventoryTable = ({ isDark }) => {
           <p className="text-xs text-slate-500 mt-0.5">{garments.length} garment{garments.length !== 1 ? 's' : ''} added by admin</p>
         </div>
         <div className="flex gap-2">
-          <button onClick={loadGarments} className="p-2 bg-slate-800 rounded-lg hover:bg-slate-700 transition-colors" title="Refresh">
+          <button onClick={reload} className="p-2 bg-slate-800 rounded-lg hover:bg-slate-700 transition-colors" title="Refresh">
             <Filter size={18} />
           </button>
         </div>
@@ -352,8 +300,8 @@ const InventoryTable = ({ isDark }) => {
       {garments.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-20 text-center">
           <ImageOff size={48} className="text-slate-700 mb-4" />
-          <h4 className="text-slate-400 font-semibold mb-1">No garments added yet</h4>
-          <p className="text-slate-600 text-sm">Go to "Add Clothes" to upload your first garment.</p>
+          <h4 className="text-slate-400 font-semibold mb-1">{searching ? 'No matching products' : 'No garments added yet'}</h4>
+          <p className="text-slate-600 text-sm">Check your search or upload a garment in Clothes Management.</p>
         </div>
       ) : (
         <div className="overflow-x-auto">
@@ -412,7 +360,7 @@ const InventoryTable = ({ isDark }) => {
   );
 };
 
-const AddClothesForm = ({ isDark }) => {
+const AddClothesForm = ({ isDark, reload }) => {
   const [name, setName] = useState('');
   const [category, setCategory] = useState('Tops');
   const [description, setDescription] = useState('');
@@ -466,7 +414,14 @@ const AddClothesForm = ({ isDark }) => {
     };
 
     existing.push(newGarment);
-    localStorage.setItem('admin_garments', JSON.stringify(existing));
+    try {
+      localStorage.setItem('admin_garments', JSON.stringify(existing));
+    } catch {
+      setError('Browser storage is full. Try a smaller image.');
+      return;
+    }
+    fileInputRef.current.value='';
+    reload();
 
     // Reset form
     setName('');
@@ -481,7 +436,7 @@ const AddClothesForm = ({ isDark }) => {
 
   return (
     <div className="p-8 max-w-2xl mx-auto">
-      <h3 className="text-xl font-bold mb-8">Add New Garment</h3>
+      <h3 className="text-xl font-bold mb-8">Add New Garment</h3><p className="mb-4 text-sm">Use a transparent garment cutout. Published items appear in the store on this browser.</p>
 
       {success && (
         <div className="mb-6 px-4 py-3 bg-green-500/10 border border-green-500/30 text-green-400 rounded-xl text-sm font-medium animate-in fade-in slide-in-from-top-1">
@@ -532,12 +487,12 @@ const AddClothesForm = ({ isDark }) => {
           <div className="space-y-2">
             <label className="text-sm font-medium text-slate-400">Price ($)</label>
             <input
-              type="number"
+              type="number" required
               value={price}
               onChange={(e) => setPrice(e.target.value)}
               placeholder="e.g. 29.99"
               step="0.01"
-              min="0"
+              min="0.01"
               className={`w-full ${isDark ? 'bg-slate-900 text-white' : 'bg-white text-slate-900'} border border-slate-700 rounded-xl px-4 py-3 focus:border-purple-500 outline-none placeholder-slate-500`}
             />
           </div>
@@ -595,40 +550,26 @@ const AddClothesForm = ({ isDark }) => {
 };
 
 
-const OrdersList = ({ isDark }) => {
-  const [orders, setOrders] = useState([]);
-  const [currentPage, setCurrentPage] = useState(1);
+const OrdersList = ({ isDark, api, orders, setOrders, searching }) => {
+  const [page, setCurrentPage] = useState(1);
   const itemsPerPage = 5;
-
-  useEffect(() => {
-    const fetchOrders = async () => {
-      try {
-        const response = await axios.get('http://127.0.0.1:8000/admin/orders');
-        const parsedOrders = (response.data.orders || []).map(o => ({
-          ...o,
-          items: typeof o.items === 'string' ? JSON.parse(o.items) : o.items,
-          address: typeof o.address === 'string' ? JSON.parse(o.address) : o.address
-        }));
-        setOrders(parsedOrders);
-      } catch (err) {
-        console.error("Orders fetch failed:", err);
-      }
-    };
-    fetchOrders();
-  }, []);
-
-  const handleDeleteOrder = (id) => {
-    // Backend delete logic could be added here if needed
-    if (!window.confirm('Delete this order record?')) return;
-    const updated = orders.filter(o => o.id !== id);
-    setOrders(updated);
+  const currentPage=Math.min(page,Math.max(1,Math.ceil(orders.length/itemsPerPage)));
+  const handleDeleteOrder = async id => {
+    if (!window.confirm('Permanently remove this order from the dashboard and customer history?')) return;
+    try {
+      await api.delete('/admin/orders/'+encodeURIComponent(id));
+      setOrders(prev=>prev.filter(o=>o.id!==id));
+      setCurrentPage(1);
+    } catch {
+      alert('Order could not be removed. Refresh and try again.');
+    }
   };
 
   const handleStatusChange = async (id, newStatus) => {
     try {
-      await axios.post('http://127.0.0.1:8000/admin/update-order', { id, status: newStatus });
+      await api.post('/admin/update-order', { id, status: newStatus });
       setOrders(prev => prev.map(o => o.id === id ? { ...o, status: newStatus } : o));
-    } catch (err) {
+    } catch {
       alert("Failed to update status.");
     }
   };
@@ -648,8 +589,8 @@ const OrdersList = ({ isDark }) => {
       {orders.length === 0 ? (
         <div className="flex flex-col items-center justify-center py-16 text-center">
           <ShoppingCart size={40} className="text-slate-700 mb-4 opacity-50" />
-          <h4 className="text-slate-400 font-semibold mb-1">No orders yet</h4>
-          <p className="text-slate-600 text-sm">When customers buy products, they will appear here.</p>
+          <h4 className="text-slate-400 font-semibold mb-1">{searching ? 'No matching orders' : 'No orders yet'}</h4>
+          <p className="text-slate-600 text-sm">{searching ? 'Try another name or order number.' : 'Customer orders will appear here.'}</p>
         </div>
       ) : (
         <>
@@ -673,13 +614,13 @@ const OrdersList = ({ isDark }) => {
                     </td>
                     <td className="py-4">
                       <div className="flex flex-col">
-                        <span className="text-sm font-semibold text-white">{order.address?.fullName || 'N/A'}</span>
+                        <span className="text-sm font-semibold">{order.address?.fullName || 'N/A'}</span>
                         <span className="text-[10px] text-slate-500">{order.customerEmail}</span>
                       </div>
                     </td>
                     <td className="py-4">
                       <div className="flex -space-x-2">
-                        {order.items?.map((item, i) => (
+                        {order.items?.slice(0,3).map((item, i) => (
                           <div key={i} className="w-8 h-10 rounded border border-slate-700 overflow-hidden bg-slate-900 shadow-sm" title={item.name}>
                             <img src={item.previewImage} alt={item.name} className="w-full h-full object-cover" />
                           </div>
@@ -692,7 +633,7 @@ const OrdersList = ({ isDark }) => {
                       </div>
                     </td>
                     <td className="py-4">
-                      <span className="text-sm font-bold text-white">{order.totalPrice}</span>
+                      <span className="text-sm font-bold">{order.totalPrice}</span>
                     </td>
                     <td className="py-4">
                       <select
@@ -726,7 +667,7 @@ const OrdersList = ({ isDark }) => {
             <div className="flex items-center justify-center gap-4 mt-8 pt-6 border-t border-slate-800">
               <button
                 disabled={currentPage === 1}
-                onClick={() => setCurrentPage(p => p - 1)}
+                onClick={() => setCurrentPage(currentPage - 1)}
                 className="px-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm font-bold text-white disabled:opacity-50 transition-all hover:bg-slate-700"
               >
                 Previous
@@ -736,7 +677,7 @@ const OrdersList = ({ isDark }) => {
               </span>
               <button
                 disabled={currentPage === totalPages}
-                onClick={() => setCurrentPage(p => p + 1)}
+                onClick={() => setCurrentPage(currentPage + 1)}
                 className="px-4 py-2 bg-slate-800 border border-slate-700 rounded-lg text-sm font-bold text-white disabled:opacity-50 transition-all hover:bg-slate-700"
               >
                 Next

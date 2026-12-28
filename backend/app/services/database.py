@@ -181,6 +181,13 @@ def get_all_orders() -> list:
     finally:
         conn.close()
 
+def delete_order(order_id: str) -> bool:
+    conn = get_db_connection()
+    try:
+        return conn.execute("DELETE FROM orders WHERE id = ?", (order_id,)).rowcount == 1
+    finally:
+        conn.close()
+
 def update_order_status(order_id: str, status: str) -> bool:
     if not order_id or not status:
         return False

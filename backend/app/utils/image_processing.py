@@ -17,9 +17,9 @@ def base64_to_pil(base64_str: str) -> Image.Image:
     img_data = base64.b64decode(base64_str)
     return Image.open(io.BytesIO(img_data))
 
-def pil_to_base64(img: Image.Image, format: str = "PNG") -> str:
+def pil_to_base64(img: Image.Image, format: str = "PNG", **options) -> str:
     buffered = io.BytesIO()
-    img.save(buffered, format=format)
+    img.save(buffered, format=format, **options)
     return base64.b64encode(buffered.getvalue()).decode("utf-8")
 
 def save_temp_image(data_or_path: str, filename: str) -> str:

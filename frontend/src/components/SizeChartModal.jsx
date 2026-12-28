@@ -34,7 +34,7 @@ const SizeChartModal = ({ isOpen, onClose, category = 'Tops', selectedSize = 'M'
               <h3 className="text-base font-extrabold text-white flex items-center gap-2">
                 Garment Size Guide &amp; Measurements
                 <span className="text-[10px] bg-blue-500/20 text-blue-300 border border-blue-500/30 px-2 py-0.5 rounded-full uppercase tracking-wider font-bold">
-                  {category} · in {unit.toUpperCase()}
+                  {category} · {unit === 'in' ? 'inches' : 'cm'}
                 </span>
               </h3>
               <p className="text-xs text-slate-400">Exact physical garment dimensions in centimeters (cm) calibrated for try-on fitting</p>

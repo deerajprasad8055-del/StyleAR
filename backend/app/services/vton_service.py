@@ -400,6 +400,7 @@ def extract_garment_item(garment_img: Image.Image, category: str = "tops", *, sh
     corners = [rgb[0, 0], rgb[0, w-1], rgb[h-1, 0], rgb[h-1, w-1]]
     bg_color = np.median(corners, axis=0)
     flat_light = False
+    dress_component = None
     outline = None
     if shopper:
         # JPEG corners often contain a one-pixel frame darker than the studio
@@ -432,6 +433,7 @@ def extract_garment_item(garment_img: Image.Image, category: str = "tops", *, sh
         if flat_light:
             # Smooth the distance field only. Texture, placket and white highlights
             # stay at source resolution. Never flood from a dark outer border.
+            raw_diff = diff
             diff = cv2.GaussianBlur(diff, (5, 5), 1)
             diff[:k] = diff[-k:] = 0
             diff[:, :k] = diff[:, -k:] = 0
@@ -440,6 +442,20 @@ def extract_garment_item(garment_img: Image.Image, category: str = "tops", *, sh
             sample = rgb[h//4:3*h//4, w//3:2*w//3]
             contrast = float(np.percentile(np.ptp(sample, axis=2), 50))
             distance = np.percentile(diff[h//4:3*h//4, w//3:2*w//3], 60)
+            # Neutral dark dresses also have high contrast. A pale JPEG
+            # halo can join a price label to the skirt and shift the anchor.
+            if category.lower() == "dresses" and distance > 240:
+                contrast = max(contrast, 90)
+                # Establish connectivity before smoothing bridges small gaps.
+                # Only trim outside a dominant silhouette, preserving the
+                # usual multi-product rejection when several items compete.
+                _, ids, stats, _ = cv2.connectedComponentsWithStats((raw_diff > 55).astype(np.uint8))
+                sizes = stats[1:, cv2.CC_STAT_AREA]
+                if sizes.size and sizes.max() > .12*h*w and (sizes > .1*sizes.max()).sum() == 1:
+                    dress_component = np.pad((ids == 1+sizes.argmax()).astype(np.uint8), 1)
+                    # Exclude only exterior noise, never enclosed light prints.
+                    cv2.floodFill(dress_component, None, (0, 0), 2)
+                    dress_component = (dress_component[1:-1, 1:-1] != 2).astype(np.uint8)
             tolerance = max(3, min(.5 * distance, np.interp(contrast, [25, 90], [14, 80]),
                                    tolerance * np.interp(contrast, [25, 90], [.375, 1.45])))
         is_bg = diff < tolerance
@@ -471,6 +487,8 @@ def extract_garment_item(garment_img: Image.Image, category: str = "tops", *, sh
     if flat_light:
         alpha = cv2.medianBlur(alpha, 5)
     alpha = cv2.GaussianBlur(alpha, (3, 3), 0)
+    if dress_component is not None:
+        alpha[cv2.dilate(dress_component, kernel) == 0] = 0
     
     # Remove the background-coloured antialias fringe before magnifying
     # small catalogue photos. Fill edge colours from the nearest interior.

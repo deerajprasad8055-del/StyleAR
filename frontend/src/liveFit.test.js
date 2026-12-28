@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {bottomAlignment,legsFromMask,trackBottom,visibleLowerPose,lowerBodyPose,canHoldBottom} from './bottomFit.js';
-import {fitOutfitBottom} from './outfit.js';
+import {fitOutfitBottom,outfitAlignment} from './outfit.js';
 import {thumbnailMatte,topSilhouette,separateCuffs} from './shopImage.js';
 import {dressProfile} from './liveFit.js';
 import { bindGarment, cuffExtension, hemDrop, liveFit, poseReady, prepareGarment, sleeveAtlas } from './liveFit.js';
@@ -248,6 +248,30 @@ function pose() {
 const item = {category:'Tops',texture:{width:300,height:350},sleeves:{},
   geometry:{collar:[150,0],seam_y:22,armpit_l:[60,180],armpit_r:[240,180],long_sleeves:true}};
 const fit = (p,h={}) => liveFit(p,1000,750,item,'M',h);
+test('small shoulder jitter is damped while deliberate tilt tracks immediately',()=>{
+  const h={}, p=pose();
+  fit(p,h);
+  for(let i=0;i<30;i++){
+    const offset=i%2 ? 4 : -4;
+    p[11].y=(300-offset)/750;
+    p[12].y=(300+offset)/750;
+    const f=fit(p,h);
+    assert.ok(Math.abs(f.rotation[1])<.012);
+    assert.equal(f.shoulders[1],300-offset);
+  }
+  p[11].y=250/750;
+  p[12].y=350/750;
+  assert.ok(Math.abs(fit(p,h).rotation[1]-1/Math.sqrt(10))<.001);
+  assert.equal(liveFit(p,1000,800,item,'M',h).rotation[1],
+               liveFit(p,1000,800,item,'M',{}).rotation[1]);
+});
+test('model-worn neck openings are preserved independently of sleeve length',()=>{
+  for(const long_sleeves of [false,true]){
+    const top={...item,geometry:{...item.geometry,model_worn:true,long_sleeves}};
+    assert.equal(liveFit(pose(),1000,750,top,'M',{}).preserveNeck,1);
+  }
+  assert.equal(fit(pose()).preserveNeck,0);
+});
 test('crossed forearms retain layer order through small depth jitter',()=>{
   const p=pose(),history={};
   p[15]={x:.37,y:.51,z:-.12,visibility:1};
@@ -485,6 +509,71 @@ test('uploaded ankle-length dresses match catalog maxi targeting and fall back w
     assert.equal(hem(),long);
   }
 });
+test('maxi hem follows the wearer through a brief ankle dropout and resets on loss',()=>{
+  const p=standing(),history={};
+  const dress={category:'Dresses',texture:{width:300,height:800},
+    geometry:{bodice:180,collar:[150,0],fullLength:true}};
+  const hem=()=>liveFit(p,1000,750,dress,'M',history).extent[1];
+  const initial=hem();
+  p[27].visibility=.1;
+  for(let i=0;i<4;i++)assert.ok(Math.abs(hem()-initial)<1);
+  p[27].visibility=.98;
+  assert.ok(Math.abs(hem()-initial)<1);
+  p[27].visibility=.1;
+  poseReady([],1000,750,'Dresses',history);
+  assert.ok(hem()<initial-80);
+});
+test('maxi length tracks body scale while both ankles are out of view',()=>{
+  const p=standing(),history={};
+  const dress={category:'Dresses',texture:{width:300,height:800},
+    geometry:{bodice:180,collar:[150,0],fullLength:true}};
+  const fit=()=>liveFit(p,1000,750,dress,'M',history);
+  const before=fit();
+  p[27].visibility=p[28].visibility=0;
+  for(const point of p.filter(Boolean)){
+    point.x=.5+(point.x-.5)*1.1;
+    point.y+=.03;
+  }
+  const after=fit();
+  assert.ok(after.center[1]>before.center[1]);
+  assert.ok(after.extent[1]>before.extent[1]);
+  assert.ok(Math.abs(after.extent[1]/after.span-before.extent[1]/before.span)<1e-6);
+});
+test('maxi dropout respects sizing, expires gradually and reacquires both ankles',()=>{
+  const p=standing(), history={};
+  const dress={category:'Dresses',texture:{width:300,height:800},
+    geometry:{bodice:180,collar:[150,0],fullLength:true}};
+  const hem=(state,size='M')=>liveFit(p,1000,750,dress,size,state).extent[1];
+  const initial=hem(history), xl=hem({},'XL');
+  p[28].visibility=0;
+  assert.ok(Math.abs(hem(history,'XL')-xl)<.01);
+  const fallback=hem({});
+  const drops=Array.from({length:20},()=>hem(history));
+  assert.ok(drops[9]>fallback && drops[9]<initial);
+  assert.ok(drops.every((v,i)=>!i || v<=drops[i-1]));
+  assert.equal(drops.at(-1),fallback);
+  p[28].visibility=.98;
+  p[27].y=p[28].y=.82;
+  const recovered=hem(history);
+  assert.equal(recovered,hem({}));
+  assert.ok(recovered>fallback && recovered<initial);
+  p[27].visibility=0;
+  assert.ok(Math.abs(hem(history)-recovered)<.01);
+});
+test('maxi history does not transfer to another dress, knee mode or camera resolution',()=>{
+  const dress={category:'Dresses',texture:{width:300,height:800},
+    geometry:{bodice:180,collar:[150,0],fullLength:true}};
+  for(const change of ['garment','length','resolution']){
+    const p=standing(),history={},item=structuredClone(dress);
+    liveFit(p,1000,750,item,'M',history);
+    p[27].visibility=0;
+    if(change==='length') item.geometry.fullLength=false;
+    const next=change==='garment'?dress:item;
+    const height=change==='resolution'?720:750;
+    const hem=state=>liveFit(p,1000,height,next,'M',state).extent[1];
+    assert.equal(hem(history),hem({}),change);
+  }
+});
 test('full-length dress locks at distance only with visible hips and knees', () => {
   const p=standing(), history={};
   const ready=()=>poseReady(p,1000,750,'Dresses',history);
@@ -509,6 +598,17 @@ test('trousers follow knees and ankles while skirts keep a continuous silhouette
 });
 const pants={category:'Bottoms',texture:{width:420,height:800},
   geometry:{waist_cx:210,waist_w:310,waist_l:[55,40],separate_legs:true,pantRows:[.01,.99,.29]}};
+test('outfit capture accepts a distant wearer but rejects missing knees and off-center shoulders',()=>{
+  const p=standing();
+  assert.ok(Math.abs(p[11].x-p[12].x)<.20);
+  assert.equal(outfitAlignment(p).ready,true);
+  p[26].visibility=.1;
+  assert.equal(outfitAlignment(p).ready,false);
+  p[26].visibility=.98;
+  for(const i of [11,12]) p[i].x+=.2;
+  assert.equal(outfitAlignment(p).ready,false);
+  assert.equal(outfitAlignment(null).ready,false);
+});
 test('live outfit sizes are independent and missing knees release the lower layer',()=>{
   const p=standing(),history={},frame={span:155,segmented:false};
   const before=structuredClone(p);
@@ -530,6 +630,63 @@ test('a skirt stays single-panel over the same pose as an outfit top',()=>{
   const lower=fitOutfitBottom(p,1000,750,skirt,'M',{},{});
   assert.deepEqual(lower.leftLeg,[0,0,0,0]);
   assert.ok(lower.center[1]>fit(p).center[1]);
+});
+test('size changes reuse decoded pixels with independent fit settings',async t=>{
+  const previous=globalThis.Image;
+  t.after(()=>{globalThis.Image=previous;});
+  globalThis.Image=class { async decode(){} };
+  const prepared={image:'shirt',category:'Tops',geometry:{sleeveless:true,collar:[40,10]}};
+  const load=signal=>prepareGarment('shirt','Tops',signal,prepared);
+  const a=await load();
+  a.geometry.collar[0]=72;
+  const b=await load();
+  assert.equal(b.texture,a.texture);
+  assert.equal(b.geometry.collar[0],40);
+  await assert.rejects(load(AbortSignal.abort()),{name:'AbortError'});
+  prepared.geometry.longTop=true;
+  assert.equal((await load()).geometry.longTop,true);
+});
+test('catalog switches reuse the same color and keep different colors distinct',async t=>{
+  const previous=globalThis.Image;
+  t.after(()=>{globalThis.Image=previous;});
+  globalThis.Image=class { async decode(){} };
+  const request=t.mock.method(globalThis,'fetch',async()=>({
+    ok:true,arrayBuffer:async()=>new ArrayBuffer(1),
+    json:async()=>({image:'cut',geometry:{sleeveless:true}})
+  }));
+  const load=color=>prepareGarment('http://127.0.0.1:8000/catalog/test/'+color+'.png','Tops');
+  const first=await load('blue');
+  assert.notEqual((await load('green')).texture,first.texture);
+  assert.equal((await load('blue')).texture,first.texture);
+  assert.equal(request.mock.callCount(),4);
+});
+test('two exposed straps fit from shoulder height without artificial sleeves',()=>{
+  const data=new Uint8ClampedArray(100*150*4);
+  const row=(y,l,r)=>data.fill(255,4*(100*y+l),4*(100*y+r));
+  for(let y=0;y<150;y++){
+    if(y<30){row(y,8,24);row(y,76,92);}
+    else row(y,5,95);
+  }
+  const classify=()=>topSilhouette({data,width:100,height:150},{seam_y:9});
+  const shape=classify();
+  assert.equal(shape.sleeveless,true);
+  const tank=liveFit(standing(),1000,750,{category:'Tops',texture:{width:100,height:150},
+    geometry:{...shape,seam_y:9,collar:[50,30],armpit_l:[5,40],armpit_r:[95,40]}},'M');
+  assert.equal(tank.anchor[1],.02);
+  assert.equal(tank.hasSleeves,0);
+  for(let y=0;y<30;y++)row(y,24,76);
+  assert.ok(!classify().sleeveless);
+});
+test('loose cuffs require a sustained inward step and a stable lower hem',()=>{
+  const data=new Uint8ClampedArray(100*110*4);
+  const classify=()=>topSilhouette({data,width:100,height:110},{seam_y:6});
+  for(let y=0;y<110;y++){
+    const m=y<55?9:y<65?1:17;
+    data.fill(255,4*(100*y+m),4*(100*y+100-m));
+  }
+  assert.equal(classify().shortCuff,true);
+  for(let y=90;y<110;y++)data.fill(0,400*y,400*y+120);
+  assert.ok(!classify().shortCuff);
 });
 test('stale uploads cannot fall through to catalog extraction',async()=>{
   const prepared={image:'cutout',category:'Tops'};

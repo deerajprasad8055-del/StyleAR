@@ -1,6 +1,33 @@
 import {useEffect,useRef,useState,useMemo} from 'react';
 import {localImage,isolateProduct,cropCanvas} from '../shopImage';
 
+const stages={
+  preparing:'Preparing your photo',
+  reading:'Checking the image',
+  loading:'Loading the local clothing model',
+  waiting:'Waiting for the clothing model',
+  parsing:'Identifying clothing and skin',
+  hanger:'Removing the backdrop from the hanging garment',
+  isolating:'Separating the garment',
+  measuring:'Measuring the garment',
+  finishing:'Finishing the preview'
+};
+
+function CutoutProgress({stage}){
+  const [seconds,setSeconds]=useState(0);
+  useEffect(()=>{
+    const start=performance.now();
+    const tick=setInterval(()=>setSeconds(Math.floor((performance.now()-start)/1000)),1000);
+    return ()=>clearInterval(tick);
+  },[]);
+  return <div className="w-full p-4 text-center text-sm">
+    <p role="status">{stages[stage] || stages.reading}</p>
+    <progress aria-label="Garment processing" className="my-3 block mx-auto h-2 w-3/4 accent-sky-400"/>
+    <span className="text-xs tabular-nums text-slate-200">{seconds}s elapsed</span>
+    {stage==='loading' && <p className="mt-2 text-xs">The first load can take a minute. Keep this window open.</p>}
+  </div>;
+}
+
 export default function ShopImport({file,category,onApply,onClose,fixedCategory=false}) {
   const dialog=useRef(null), start=useRef(null);
   const [source,setSource]=useState(null), [crop,setCrop]=useState(null);
@@ -9,6 +36,7 @@ export default function ShopImport({file,category,onApply,onClose,fixedCategory=
   const [longTop,setLongTop]=useState(null);
   const [fullLength,setFullLength]=useState(false);
   const [result,setResult]=useState(null), [error,setError]=useState('');
+  const [stage,setStage]=useState('preparing');
   useEffect(()=>{
     const node=dialog.current;
     node.showModal();
@@ -25,7 +53,8 @@ export default function ShopImport({file,category,onApply,onClose,fixedCategory=
     const controller=new AbortController();
     const timer=setTimeout(async()=>{
       try {
-        const item=await isolateProduct(source,crop,kind,strength,controller.signal);
+        const item=await isolateProduct(source,crop,kind,strength,controller.signal,
+          next=>{if(!controller.signal.aborted)setStage(next);});
         if(!controller.signal.aborted) setResult(item);
       } catch(e) { if(!controller.signal.aborted) setError(e.message); }
     },220);
@@ -34,7 +63,7 @@ export default function ShopImport({file,category,onApply,onClose,fixedCategory=
   const preview=useMemo(()=>source && cropCanvas(source,null,800).toDataURL(),[source]);
   function edit(set,value) {
     if(!source) return;
-    setResult(null);setError('');set(value);
+    setStage('preparing');setResult(null);setError('');set(value);
   }
   function point(e) {
     const r=e.currentTarget.getBoundingClientRect();
@@ -68,7 +97,8 @@ export default function ShopImport({file,category,onApply,onClose,fixedCategory=
       </div>
       <div className="grid place-items-center rounded-lg bg-slate-600">
         {result ? <img src={result.image} alt="Isolated garment" className="max-h-[42vh] max-w-full"/> :
-          <span role="status" className="text-sm p-3">{error || 'Preparing cutout…'}</span>}
+          error ? <span role="alert" className="text-sm p-3">{error}</span> :
+          <CutoutProgress key={JSON.stringify([kind,crop,strength])} stage={stage}/>}
       </div>
     </div>
     <div className="flex flex-wrap justify-between my-4 gap-2 text-sm">
@@ -92,7 +122,7 @@ export default function ShopImport({file,category,onApply,onClose,fixedCategory=
     <div className="flex flex-wrap items-center gap-4 justify-end">
       {kind==='Tops' && <select aria-label="Sleeve length" className="mr-auto bg-slate-800 p-2 rounded-lg"
         value={sleeve} onChange={e=>setSleeve(e.target.value)}>
-        <option value="auto">Auto sleeves {result && (result.geometry.singleShoulder?'· one shoulder':result.geometry.long_sleeves?'· long':'· short')}</option>
+        <option value="auto">Auto sleeves {result && (result.geometry.singleShoulder?'· one shoulder':result.geometry.sleeveless?'· sleeveless':result.geometry.long_sleeves?'· long':'· short')}</option>
         <option value="none">Sleeveless</option>
         <option value="short">Short sleeves</option>
         <option value="long">Long sleeves</option>

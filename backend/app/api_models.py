@@ -33,6 +33,7 @@ class OrderRequest(BaseModel):
 class OrderResponse(BaseModel):
     status: str
     message: str
+    emailSent: bool = False
 
 class ForgotPasswordRequest(BaseModel):
     email: str
